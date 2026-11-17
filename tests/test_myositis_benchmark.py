@@ -138,6 +138,24 @@ def test_parent_child_sample_overlap_is_not_counted_as_distinct_donors():
     assert result["sample_rows"] == 3
     assert result["distinct_sample_identifiers"] == 2
     assert result["identifiers_shared_between_accessions"] == 1
+    assert result["by_accession"]["GSE1"]["identifiers"] == ["GSM1", "GSM2"]
+
+
+def test_coverage_uses_distinct_supported_repository_identities():
+    result = pilot.repository_coverage([{"datalink_id": value} for value in
+                                       ["GSE1", "gse1", "E-MTAB-2", "SRP1"]])
+    assert result["geo"]["count"] == result["arrayexpress"]["count"] == 1
+    assert result["geo"]["provider"] == "NCBI GEO"
+
+
+def test_harmonization_outcomes_preserve_failure_and_pending_review():
+    rows = pilot.harmonization_outcomes([
+        {"datalink_id": "GSE2", "run_status": "error", "error": {"code": "failed"}},
+        {"datalink_id": "GSE1", "run_status": "completed", "review_required": True,
+         "harmonization_targets": ["tissue"], "pending_review": [{"field": "tissue"}]}])
+    assert rows[0]["pending_review_count"] == rows[0]["target_count"] == 1
+    assert rows[0]["review_required"] is True
+    assert rows[1]["error"] == {"code": "failed"}
 
 
 def test_raw_model_output_cannot_override_a_validated_decision():

@@ -512,7 +512,8 @@ def sample_inventory(records):
         identifiers = [str(sample["iid"]) for package in packages
                        for sample in package.get("sample", []) if sample.get("iid")]
         accession = record.get("datalink_id")
-        counts[accession] = {"rows": len(identifiers), "distinct_identifiers": len(set(identifiers))}
+        counts[accession] = {"rows": len(identifiers), "distinct_identifiers": len(set(identifiers)),
+                             "identifiers": sorted(set(identifiers))}
         all_ids.update(identifiers)
         occurrences.update(set(identifiers))
     return {"by_accession": counts, "sample_rows": sum(row["rows"] for row in counts.values()),
@@ -543,6 +544,27 @@ def relationship_inventory(records):
             "series_relationships": [{"source": a, "relation": b, "target": c}
                                       for a, b, c in sorted(edges)],
             "independent_cohorts": None, "biological_donors": None}
+
+
+def repository_coverage(records):
+    from ThematicAtlases.repository_capabilities import RepositoryCapabilityRegistry
+    registry = RepositoryCapabilityRegistry()
+    result = {}
+    for accession in target_inventory(records)["accessions"]:
+        capability = registry.for_accession(accession)
+        row = result.setdefault(capability.repository_id, {
+            "provider": capability.provider, "accessions": []})
+        row["accessions"].append(accession)
+    return {key: {**row, "count": len(row["accessions"])} for key, row in sorted(result.items())}
+
+
+def harmonization_outcomes(details):
+    return [{"accession": item["datalink_id"], "run_status": item.get("run_status"),
+             "status": item.get("status"), "error": item.get("error"),
+             "review_required": item.get("review_required"),
+             "pending_review_count": len(item.get("pending_review") or []),
+             "target_count": len(item.get("harmonization_targets") or [])}
+            for item in sorted(details, key=lambda item: item["datalink_id"])]
 
 
 def build_report(root):
@@ -592,12 +614,18 @@ def build_report(root):
     final = read_json(root / "atlas.json") if (root / "completion.json").exists() else None
     cache_log = root / "ontology_cache_calls.jsonl"
     cache_calls = [json.loads(line) for line in cache_log.read_text().splitlines()] if cache_log.exists() else []
+    detail_path = root / "harmonization_details.json"
     return {"benchmark": "myositis-native-ta-reference-v1", "reference_type": references.get("reference_type"),
             "runtime": read_json(root / "configuration.json"), "resolved_queries": views.resolved_queries(),
             "publications": len(views.publications()), "discovery": target_inventory(views.discovery()),
             "metadata": target_inventory(views.metadata()), "retained": target_inventory(review["accessions"]),
             "retained_samples": sample_inventory(review["accessions"]),
             "metadata_relationships": relationship_inventory(views.metadata()),
+            "discovery_relationships": relationship_inventory(views.discovery()),
+            "repository_coverage": {"discovery": repository_coverage(views.discovery()),
+                "metadata": repository_coverage(views.metadata()),
+                "retained": repository_coverage(review["accessions"])},
+            "harmonization_outcomes": harmonization_outcomes(read_json(detail_path)) if detail_path.exists() else [],
             "final_atlas_summary": final.get("summary") if final else None,
             "final_dataset_statuses": {item["dataset_id"]: item["status"] for item in final["datasets"]} if final else None,
             "invocations": [read_json(p) for p in sorted((root / "invocations").glob("*.json"))],
@@ -619,6 +647,7 @@ def build_report(root):
             "ontology_response_cache": {"lookups": len(cache_calls), "hits": sum(item["hit"] for item in cache_calls),
                 "scope": "OntoStore.get_cached_response; inherited response cache cleared; other in-memory caches not instrumented"},
             "conversion_summaries": [event for event in events if event["event_type"] == "conversion_finished"],
+            "msc_preparation_cache_hits": sum(event["event_type"] == "preparation_cache_hit" for event in events),
             "stage_events": [event for event in events if event["event_type"] in {"stage_finished", "stage_completed"}],
             "measurements": [read_json(p) for p in sorted((root / "measurements").glob("*.json"))],
             "completion": read_json(root / "completion.json") if (root / "completion.json").exists() else None,
