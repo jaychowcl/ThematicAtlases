@@ -107,6 +107,10 @@ The report also exposes repository/provider coverage, retained sample identifier
 mirrors, parent/subseries links, MSC preparation-cache hits, and per-accession
 harmonization status with pending-review counts. A completed harmonization call
 does not imply that every annotation is resolved.
+Conversions that never produced usable metadata retain their source identity,
+failed execution and diagnostics from the saved `last_failure` outcome. When a
+retry fails after usable output exists, that output and the latest failure remain
+separate in the report.
 
 The accession gate bounds thematic-review size, not collection cost. The live run
 found an ALS parent with 2,906 sample records and six children. Standard MSC study

@@ -207,6 +207,32 @@ def test_report_reproduces_saved_evidence_without_network(monkeypatch, tmp_path)
     assert one["completion"] is None
 
 
+def test_report_preserves_failed_conversion_identity_and_diagnostics(monkeypatch, tmp_path):
+    failure = {"source": "E-MTAB-2141", "provider": "biostudies", "execution": "failed",
+               "completeness": "unknown", "validation": "invalid",
+               "error": {"error_type": "MINiMLCompatibilityError", "retry_category": "terminal"},
+               "diagnostics": [{"code": "invalid_metadata", "message": "External protocol reference"}]}
+    class Store:
+        def items(self, stage):
+            return [{"key": "arrayexpress:E-MTAB-2141", "status": "terminal_error",
+                     "payload": {"last_failure": failure, "packages": []}}] if stage == "metadata_conversion" else []
+    class Views:
+        store = Store()
+        def discovery(self): return [{"datalink_id": "E-MTAB-2141"}]
+        def metadata(self, *, accessions=None): return accessions
+        def review(self, *, accessions=None): return {"accessions": accessions}
+        def resolved_queries(self): return []
+        def publications(self): return []
+    monkeypatch.setattr(pilot, "views_for", lambda root: Views())
+    pilot.write_json(tmp_path / "configuration.json", {})
+    row = pilot.build_report(tmp_path)["conversions"][0]
+    assert row["accession"] == "E-MTAB-2141"
+    assert row["execution"] == "failed"
+    assert row["provider"] == "biostudies"
+    assert row["diagnostic_codes"] == {"invalid_metadata": 1}
+    assert row["last_failure"] == failure
+
+
 def test_reconstruction_uses_checkpoints_without_final_atlas_or_network(monkeypatch, tmp_path):
     import socket
     class Views:

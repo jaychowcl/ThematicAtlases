@@ -598,13 +598,14 @@ def build_report(root):
     conversions = []
     for item in items["metadata_conversion"]:
         payload = item.get("payload") or {}
-        outcome = payload.get("outcome") or {}
+        outcome = payload.get("outcome") or payload.get("last_failure") or {}
         sample_ids = [str(sample.get("iid")) for package in payload.get("packages", [])
                       for sample in package.get("sample", []) if sample.get("iid")]
         conversions.append({"key": item["key"], "checkpoint_status": item["status"],
-            "accession": (payload.get("provenance") or {}).get("accession"),
+            "accession": (payload.get("provenance") or {}).get("accession") or outcome.get("source") or item["key"].partition(":")[2],
             "provider": outcome.get("provider"), "execution": outcome.get("execution"),
             "completeness": outcome.get("completeness"), "validation": outcome.get("validation"),
+            "last_failure": payload.get("last_failure"),
             "metrics": outcome.get("metrics"), "sample_rows": len(sample_ids),
             "distinct_sample_identifiers": len(set(sample_ids)),
             "diagnostic_codes": dict(Counter(d.get("code", "unknown") for d in outcome.get("diagnostics", [])))})
