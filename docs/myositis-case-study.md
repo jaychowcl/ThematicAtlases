@@ -102,6 +102,11 @@ Cache preparation is reported separately. Initial discovery HTTP attempts were
 not instrumented; continuation HTTP counters and MSC conversion metrics have
 separate coverage. OntoStore response-cache hits are instrumented; other internal
 in-memory caches are not counted.
+The phase clocks surround native resume calls; initial runtime checks, client
+construction, pre-call inventory projection and post-call evidence serialization
+are outside those clocks. Large checkpoint projections took additional minutes
+in this run. Cache-readiness timing also excludes the initial filesystem copy
+and preceding manual preflight work.
 
 The report also exposes repository/provider coverage, retained sample identifiers,
 mirrors, parent/subseries links, MSC preparation-cache hits, and per-accession
@@ -151,6 +156,49 @@ pause/resume, failed/conflicting reviews and cache-only guards. Existing TA
 recovery tests, AC candidate preparation and MSC ArrayExpress fallback tests
 are run before live execution. Previous full-suite waivers remain waivers.
 
+<a id="reference-baseline"></a>
+## Frozen reference baseline
+
+The single generated query returned 20 publications and 22 supported accession
+identities. MSC expansion added five identities, while repository alias handling
+merged E-GEOD-3112 into GSE3112. The metadata pause therefore admitted 26 distinct
+review targets, with no truncation. Five unsupported identifiers are retained
+separately: DRA017123, EGAS50000000310, PHS000424.V8.P2, SRP133158 and
+ZENODO:10841902. The unsupported EGA record accompanies a
+[patient-biopsy single-nucleus and spatial-transcriptomics study](https://pmc.ncbi.nlm.nih.gov/articles/PMC11257986/).
+Its absence is a concrete coverage gap; this baseline is not an exhaustive IBM
+catalogue.
+
+The [frozen agent-reviewed assessments](../src/benchmark_ThematicAtlases/benchmark_myositis/references_20261117.json)
+contain seven positive and 19 negative labels, prepared before new pipeline review
+decisions. The deduplicated mirror assessment is preserved separately. The
+positive references have the following collected metadata:
+
+| Accession | Eligible material | Sample rows | Metadata outcome |
+| --- | --- | ---: | --- |
+| E-MTAB-2141 | IBM, polymyositis and control biopsy exon arrays | 0 | Validation error |
+| GSE102138 | IBM, Jo-1 myositis and control biopsy RNA-seq | 12 | Available |
+| GSE128470 | Mixed inflammatory-myopathy biopsy expression arrays | 77 | Available |
+| GSE151757 | IBM, tibial muscular dystrophy and control biopsy RNA-seq | 39 | Available |
+| GSE151758 | Parent of eligible RNA-seq and miRNA studies | 70 | Available |
+| GSE3112 | IBM, polymyositis and control biopsy expression arrays | 40 | Partial |
+| GSE48280 | Laser-microdissected biopsy myofiber expression arrays | 19 | Available |
+
+These are reference-positive candidates, not final pipeline retention results.
+Their 257 rows contain 218 distinct repository sample identifiers; 39 identifiers
+occur in both GSE151757 and GSE151758. The parent's 31 miRNA sample rows are included
+in this metadata count, although the miRNA-only child is reference-negative.
+Dataset eligibility does not perform assay-level sample pruning. None of these
+counts estimates independent donors or cross-study cohort independence.
+
+All 22 original collection inputs were attempted: 16 conversions were complete,
+five partial and one failed. Projection and alias merging yield 16 available,
+nine partial and one errored supported metadata records. E-MTAB-2141 failed
+validation because protocol references P-AFFY-3 and P-AFFY-6 were not declared in
+the package. Its publication still establishes reference eligibility. GSE3112's
+merged record is partial because the ArrayExpress mirror retained ambiguous
+linked-sample bindings; its direct GEO conversion completed successfully.
+
 <a id="revision-transition"></a>
 ## Recorded runtime repair
 
@@ -190,6 +238,6 @@ inventory and timing are retained, and the second runtime transition is recorded
 before continuing collection. The original generated query is reused.
 
 Run evidence is local under the parent workspace's ignored
-`.dev/myositis-baseline-20261117/`. Scientific results and final validation will be
-recorded here when execution completes; this initial harness commit does not
-claim a completed atlas.
+`.dev/myositis-baseline-20261117/`. Pipeline review, harmonization results and final
+validation will be recorded here when execution completes; the collected
+reference baseline does not yet claim a completed atlas.

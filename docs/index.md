@@ -2,7 +2,8 @@
 
 - [Small myositis reference benchmark](myositis-case-study.md): native TA atlas,
   fewer than 50 review targets, cache-only ontology policy, independent reference
-  assessments, stage/provider/model measurements, checkpoint reconstruction.
+  [assessments and collection outcomes](myositis-case-study.md#reference-baseline),
+  stage/provider/model measurements, checkpoint reconstruction.
 
 Stable anchors route into `docs/codebase.md`. Read this file first, choose the
 relevant section id or keyword, then retrieve only that anchored section.
