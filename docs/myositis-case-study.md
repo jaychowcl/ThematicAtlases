@@ -116,6 +116,11 @@ harmonization status with pending-review counts. A completed harmonization call
 does not imply that every annotation is resolved. Matched, skipped, unmatched and
 unscored targets are counted separately. The native publication status can require review
 for unmatched annotations even when the separate pending-review queue is empty.
+Ontology-match counts describe pipeline judgements. The independent reference
+assessments evaluate dataset eligibility, not annotation correctness.
+Target totals enumerate saved outcome lists. A failed harmonization can perform
+lookup and model work before its error without publishing a partial target list;
+that work remains in the timing logs and model-call evidence.
 Conversions that never produced usable metadata retain their source identity,
 failed execution and diagnostics from the saved `last_failure` outcome. When a
 retry fails after usable output exists, that output and the latest failure remain
@@ -159,6 +164,12 @@ runtime mismatch, missing references, reference coverage, partial metadata,
 pause/resume, failed/conflicting reviews and cache-only guards. Existing TA
 recovery tests, AC candidate preparation and MSC ArrayExpress fallback tests
 are run before live execution. Previous full-suite waivers remain waivers.
+
+The focused benchmark/package checks passed 27 tests. An offline wheel build
+from TA `027e9a0` verified that the runner and frozen reference JSON were included
+byte-for-byte. It used the existing environment without installing dependencies
+or enabling build isolation; `validation/wheel-packaging.json` records the
+wheel and member hashes in the run directory.
 
 <a id="reference-baseline"></a>
 ## Frozen reference baseline
