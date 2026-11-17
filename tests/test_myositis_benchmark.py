@@ -133,6 +133,15 @@ def test_raw_model_output_cannot_override_a_validated_decision():
     assert pilot.review_assessments([item]) == {"GSE1": ["unsure"]}
 
 
+def test_relationships_report_mirrors_and_parent_links_without_cohort_estimates():
+    records = [{"datalink_id": "E-GEOD-1"}, {"datalink_id": "GSE1", "accession_metadata": {
+        "series": {"iid": "GSE1", "relation": [{"type": "SubSeries of", "target": "GSE2"}]}}}]
+    result = pilot.relationship_inventory(records)
+    assert result["geo_mirrors"] == [{"mirror": "E-GEOD-1", "geo": "GSE1", "both_present": True}]
+    assert result["series_relationships"] == [{"source": "GSE1", "relation": "SubSeries of", "target": "GSE2"}]
+    assert result["independent_cohorts"] is None
+
+
 def test_report_reproduces_saved_evidence_without_network(monkeypatch, tmp_path):
     import socket
     class Store:

@@ -478,6 +478,30 @@ def sample_inventory(records):
             "unit": "repository sample identifier, not independently verified biological donor"}
 
 
+def relationship_inventory(records):
+    """Expose repository relations without inferring independent cohorts."""
+    edges, mirrors = set(), set()
+    accessions = set(target_inventory(records)["accessions"])
+    for accession in accessions:
+        if accession.startswith("E-GEOD-"):
+            mirrors.add((accession, "GSE" + accession.removeprefix("E-GEOD-")))
+    for record in records:
+        packages = record.get("accession_metadata") or []
+        if isinstance(packages, dict):
+            packages = [packages]
+        for package in packages:
+            series = package.get("series") or {}
+            for relation in series.get("relation", []):
+                kind, target = relation.get("type"), relation.get("target")
+                if kind in {"SubSeries of", "SuperSeries of"} and target:
+                    edges.add((series.get("iid") or record["datalink_id"], kind, target))
+    return {"geo_mirrors": [{"mirror": a, "geo": b, "both_present": b in accessions}
+                             for a, b in sorted(mirrors)],
+            "series_relationships": [{"source": a, "relation": b, "target": c}
+                                      for a, b, c in sorted(edges)],
+            "independent_cohorts": None, "biological_donors": None}
+
+
 def build_report(root):
     root = Path(root)
     views = views_for(root)
@@ -522,11 +546,16 @@ def build_report(root):
         total["attempts"] += attempts
         total["retries"] += max(0, attempts - 1)
         total["duration_seconds"] += float(event.get("duration_seconds") or 0)
+    final = read_json(root / "atlas.json") if (root / "completion.json").exists() else None
     return {"benchmark": "myositis-native-ta-reference-v1", "reference_type": references.get("reference_type"),
             "runtime": read_json(root / "configuration.json"), "resolved_queries": views.resolved_queries(),
             "publications": len(views.publications()), "discovery": target_inventory(views.discovery()),
             "metadata": target_inventory(views.metadata()), "retained": target_inventory(review["accessions"]),
             "retained_samples": sample_inventory(review["accessions"]),
+            "metadata_relationships": relationship_inventory(views.metadata()),
+            "final_atlas_summary": final.get("summary") if final else None,
+            "final_dataset_statuses": {item["dataset_id"]: item["status"] for item in final["datasets"]} if final else None,
+            "invocations": [read_json(p) for p in sorted((root / "invocations").glob("*.json"))],
             "checkpoint_status_counts": counts, "review_comparisons": comparisons,
             "conversions": conversions,
             "review_agreement": {"agree": sum(row["agreement"] for row in comparisons),
@@ -543,6 +572,9 @@ def build_report(root):
             "limitations": ["Agent-reviewed references are not expert gold standards.",
                 "Accession counts are not independent cohorts; sample identifiers are not unique donors.",
                 "Warm ontology indexes, fresh run checkpoints; live timings are one observational baseline.",
+                "Initial discovery HTTP attempts were not instrumented; continuation calls and MSC metrics are observed separately.",
+                "Resume phase timing includes any retried upstream stages; outer complete timing overlaps its review and harmonization timings.",
+                "Query negatives and HAS_DATA:y constrain recall; this is not an exhaustive disease catalogue.",
                 "Offline reconstruction does not repeat live retrieval or model inference."]}
 
 
