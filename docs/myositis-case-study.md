@@ -54,6 +54,14 @@ grounded accession pruning, standard resource limits and one harmonization
 worker. Uncertain and failed decisions remain visible. The validated final
 `atlas.json` is a metadata atlas; expression matrices are not downloaded.
 
+Grounding uses publication text and accession-keyed metadata summaries from the
+existing `build_miniml_metadata_context` boundary. Its default cap is 2,000
+characters per record, with the series title and selected sample-field values;
+series summary and overall design are not included by default. Full canonical
+metadata remains in the evidence bundle. The independent reference assessment
+can consult that full metadata and primary sources, so reference and pipeline
+assessments do not necessarily see identical evidence.
+
 The ontology policy is deliberately cache-only: exact and semantic lookup,
 target checking and model judging remain enabled; OLS fallback, ontology
 downloads and missing lexical/semantic index builds are forbidden. This avoids
