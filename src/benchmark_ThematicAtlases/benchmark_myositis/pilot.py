@@ -1,0 +1,508 @@
+"""Reproducible, bounded myositis pilot using the native Atlas workflows.
+
+Commands deliberately separate discovery, metadata, independent reference
+assessment, and review/harmonization. Reporting is a read-only projection of
+saved evidence; it never constructs a provider-backed runtime.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from contextlib import contextmanager
+import hashlib
+import importlib.metadata
+import importlib.util
+import json
+import logging
+import os
+from pathlib import Path
+import resource
+import signal
+import sqlite3
+import subprocess
+import sys
+import time
+import uuid
+
+THEME = """Human skeletal-muscle biopsy gene-expression datasets containing
+identifiable sporadic inclusion body myositis (IBM) samples. Include bulk RNA-seq,
+gene-expression microarrays, single-cell RNA-seq and single-nucleus RNA-seq.
+Mixed inflammatory-myopathy cohorts qualify when IBM samples are identifiable;
+retain healthy and disease comparators in the same dataset. Exclude blood-only
+studies, cultured-cell-only experiments, animal-only studies, hereditary
+inclusion-body myopathies, and miRNA-only or immune-repertoire-only assays.
+Judge the actual profiled samples using supplied publication and accession-keyed
+metadata evidence. Background mentions and accession names alone are insufficient.
+Return unsure when assay, tissue or IBM cohort eligibility is not established.
+Do not transfer evidence across accessions without an explicit cohort link.
+"""
+PACKAGES = {
+    "ThematicAtlases": "ThematicAtlases",
+    "agentic-curator": "agentic_curator",
+    "meta-standards-converter": "meta_standards_converter",
+}
+HARMONIZATION_OPTIONS = {"ols_lookup": False, "ols_lookup_judge": False}
+
+
+def read_json(path):
+    return json.loads(Path(path).read_text())
+
+
+def write_json(path, value):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(value, indent=2, sort_keys=True, default=str) + "\n")
+    temporary.replace(path)
+
+
+def digest(path):
+    with Path(path).open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def runtime_identity():
+    packages = {}
+    for distribution, module in PACKAGES.items():
+        origin = Path(importlib.util.find_spec(module).origin).resolve()
+        package = origin.parent
+        repo = package.parent.parent
+        hashes = {str(p.relative_to(package)): digest(p)
+                  for p in sorted(package.rglob("*")) if p.is_file()
+                  and "__pycache__" not in p.parts and p.suffix != ".pyc"}
+        packages[distribution] = {
+            "version": importlib.metadata.version(distribution),
+            "origin": str(origin), "source_hashes": hashes,
+            "git_revision": subprocess.check_output(
+                ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip(),
+            "git_status": subprocess.check_output(
+                ["git", "-C", str(repo), "status", "--porcelain"], text=True),
+        }
+    return {"python": sys.version, "executable": sys.executable, "packages": packages}
+
+
+def require_runtime(expected, observed):
+    # Documentation/harness commits can advance HEAD without changing the tested
+    # production implementation. Every invocation retains its actual Git state.
+    for key in ("python", "executable"):
+        if expected[key] != observed[key]:
+            raise ValueError(f"runtime mismatch: {key}")
+    for name, item in expected["packages"].items():
+        current = observed["packages"][name]
+        for key in ("version", "origin", "source_hashes"):
+            if item[key] != current[key]:
+                raise ValueError(f"runtime mismatch: {name} {key}")
+
+
+def target_inventory(records):
+    from ThematicAtlases.repository_capabilities import RepositoryCapabilityRegistry
+    registry = RepositoryCapabilityRegistry()
+    supported, unsupported = {}, []
+    for record in records:
+        identity = registry.review_identity(record.get("datalink_id"))
+        if identity is None:
+            unsupported.append(record.get("datalink_id"))
+            continue
+        supported.setdefault(identity, []).append(record)
+    return {"count": len(supported), "accessions": sorted(supported),
+            "duplicate_records": {key: len(rows) for key, rows in supported.items() if len(rows) > 1},
+            "unsupported": sorted(set(filter(None, unsupported)))}
+
+
+def require_small(inventory):
+    if not 1 <= inventory["count"] <= 49:
+        raise ValueError(f"pilot gate: {inventory['count']} review targets; require 1–49; no truncation")
+
+
+def require_references(references, inventory):
+    if references.get("reference_type") != "agent-reviewed, not expert gold standard":
+        raise ValueError("reference provenance must identify agent review")
+    rows = references.get("assessments", [])
+    identifiers = [row["accession"] for row in rows]
+    if sorted(identifiers) != inventory["accessions"]:
+        raise ValueError("references must cover each candidate exactly once")
+    for row in rows:
+        if row.get("label") not in {"relevant", "not_relevant", "unsure"}:
+            raise ValueError("invalid reference label")
+        if not row.get("evidence") or not row.get("rationale"):
+            raise ValueError("reference requires evidence and rationale")
+
+
+def require_quiescent_snapshot(source):
+    # SQLite may retain a zero-byte WAL after a read-only connection. Only a
+    # nonempty WAL can contain frames absent from the copied main database.
+    if any(path.stat().st_size for path in (Path(source) / "sqlite").glob("*-wal")):
+        raise ValueError("source has uncommitted WAL data; use a consistent backup")
+
+
+def trace_directory(root):
+    manifests = list((Path(root) / "runs").glob("*/00_run_manifest.json"))
+    if len(manifests) != 1:
+        raise ValueError("expected exactly one fresh pilot trace")
+    return manifests[0].parent
+
+
+def views_for(root):
+    from ThematicAtlases.runtime.views import CheckpointViews
+    return CheckpointViews.from_directory(trace_directory(root))
+
+
+@contextmanager
+def measured(root, phase):
+    start, cpu = time.monotonic(), time.process_time()
+    outcome = {"phase": phase, "started_at": time.time(), "pid": os.getpid()}
+    try:
+        yield
+        outcome["execution"] = "succeeded"
+    except BaseException as error:
+        outcome.update(execution="interrupted" if not isinstance(error, Exception) else "failed",
+                       error_type=type(error).__name__)
+        raise
+    finally:
+        outcome.update(wall_seconds=time.monotonic() - start,
+                       cpu_seconds=time.process_time() - cpu,
+                       process_peak_rss_mib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024,
+                       completed_at=time.time())
+        write_json(Path(root) / "measurements" / f"{phase}-{time.time_ns()}.json", outcome)
+
+
+def cache_only_store_class():
+    from agentic_curator.ontology.store import OntoStore
+
+    class CachedOntoStore(OntoStore):
+        def download(self, name):
+            raise RuntimeError(f"cache-only pilot forbids ontology download: {name}")
+
+        def _download_to_path(self, name, target):
+            raise RuntimeError(f"cache-only pilot forbids ontology download: {name}")
+
+        def index_framework(self, ontology_id, force=False):
+            if force or self.local_index_status(ontology_id) != "ready":
+                raise RuntimeError(f"cache-only pilot requires prepared lexical index: {ontology_id}")
+            return self.sqlite_path
+
+        def build_rag_index(self, ontology_id, *args, **kwargs):
+            path = self.complete_index_path(ontology_id)
+            if path is None:
+                raise RuntimeError(f"cache-only pilot requires prepared semantic index: {ontology_id}")
+            return path
+    return CachedOntoStore
+
+
+def make_store(root, models):
+    from agentic_curator.llm.gemini_embeddings import GeminiEmbeddingProvider
+    cls = cache_only_store_class()
+    frameworks = {}
+    for item in read_json(Path(root) / "ontology_sources.json"):
+        name = item["ontology_id"]
+        frameworks[name] = {**cls.DEFAULT_ONTOLOGY_FRAMEWORKS.get(name, {"title": name.upper()}),
+                            "url": item["source_url"], "owl_path": item["json_path"],
+                            "expected_sha256": item["source_sha256"]}
+    store = cls(storage_dir=Path(root) / "ontostore", ontology_frameworks=frameworks,
+                embedding_provider=GeminiEmbeddingProvider(**models["embedding"]),
+                resource_profile="standard")
+    store.protect_frameworks(tuple(frameworks))
+    store.install_field_catalogue(store.DEFAULT_FIELDS)
+    if set(store.ontology_frameworks) != set(frameworks):
+        raise ValueError("unexpected ontology framework")
+    readiness = {}
+    for name in frameworks:
+        path = store.complete_index_path(name)
+        if store.local_index_status(name) != "ready" or path is None:
+            raise RuntimeError(f"missing or incompatible prepared index: {name}")
+        readiness[name] = store.index_details(name, path)
+    return store, readiness
+
+
+def prepare(root, source, model_config):
+    """Rebase an independent pre-copied snapshot; never write the source store."""
+    root, source = Path(root).resolve(), Path(source).resolve()
+    destination = root / "ontostore"
+    if (root / "configuration.json").exists():
+        raise ValueError("pilot already prepared")
+    if destination == source or source in destination.parents:
+        raise ValueError("snapshot must be separate from its source")
+    source_db, target_db = source / "sqlite/ontologies.sqlite3", destination / "sqlite/ontologies.sqlite3"
+    if source_db.stat().st_ino == target_db.stat().st_ino:
+        raise ValueError("hardlinked database is forbidden")
+    require_quiescent_snapshot(source)
+    before = digest(source_db)
+    if digest(target_db) != before:
+        raise ValueError("snapshot database does not match source")
+    inventory = {str(p.relative_to(source)): {"size": p.stat().st_size, "mtime_ns": p.stat().st_mtime_ns}
+                 for p in source.rglob("*") if p.is_file()}
+    for relative, item in inventory.items():
+        copied = destination / relative
+        if copied.stat().st_ino == (source / relative).stat().st_ino:
+            raise ValueError(f"hardlink forbidden: {relative}")
+        if copied.stat().st_size != item["size"]:
+            raise ValueError(f"incomplete copy: {relative}")
+    def relocate(value):
+        if value and str(value).startswith(str(source) + "/"):
+            return str(destination) + str(value)[len(str(source)):]
+        return value
+    connection = sqlite3.connect(target_db)
+    connection.row_factory = sqlite3.Row
+    frameworks = [dict(row) for row in connection.execute("SELECT * FROM frameworks WHERE ontology_id != 'gsk'")]
+    for table, columns in {"frameworks": ["json_path"], "rag_frameworks": ["source_path", "index_path"],
+                           "rag_build_checkpoints": ["source_path", "work_dir"]}.items():
+        for column in columns:
+            for row in connection.execute(f'SELECT rowid, "{column}" FROM "{table}"').fetchall():
+                connection.execute(f'UPDATE "{table}" SET "{column}"=? WHERE rowid=?', (relocate(row[1]), row[0]))
+    external_rows = connection.execute("SELECT COUNT(*) FROM external_response_cache").fetchone()[0]
+    connection.execute("DELETE FROM external_response_cache")
+    connection.execute("DELETE FROM field_aliases")
+    connection.execute("DELETE FROM field_registry")
+    connection.commit()
+    assert [row[0] for row in connection.execute("PRAGMA quick_check")] == ["ok"]
+    connection.close()
+    for path in (destination / "vectors").glob("*.rag.json"):
+        manifest = read_json(path)
+        for shard in manifest["shards"]:
+            shard["path"] = relocate(shard["path"])
+            if not Path(shard["path"]).is_file():
+                raise ValueError("missing semantic shard")
+        write_json(path, manifest)
+    write_json(root / "ontology_sources.json", [{**row, "json_path": relocate(row["json_path"])} for row in frameworks])
+    models = read_json(model_config)["models"]
+    with measured(root, "cache-preparation"):
+        store, readiness = make_store(root, models)
+    assert digest(source_db) == before, "source database changed"
+    write_json(root / "cache_prepared.json", {"source": str(source), "destination": str(destination),
+               "source_sqlite_sha256": before, "source_inventory": inventory, "independent_copy": True,
+               "external_response_rows_cleared_in_copy": external_rows, "indexes": readiness,
+               "frameworks": sorted(store.ontology_frameworks), "private_framework_excluded": "gsk"})
+    configuration = {"theme": THEME, "models": models, "runtime": runtime_identity(),
+                     "resource_profile": "standard", "harmonization_workers": 1,
+                     "harmonization_options": HARMONIZATION_OPTIONS,
+                     "runner_sha256": digest(__file__), "maximum_review_targets": 49}
+    write_json(root / "configuration.json", configuration)
+
+
+def make_llm(root, models):
+    from agentic_curator.llm import LLM
+
+    class RecordedLLM(LLM):
+        def generate_response_with_metadata(self, prompt, **kwargs):
+            record = {"call_name": kwargs.get("call_name"), "prompt": prompt, "options": kwargs,
+                      "started_at": time.time(), "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest()}
+            started = time.monotonic()
+            try:
+                response = super().generate_response_with_metadata(prompt, **kwargs)
+                record["response"] = {k: v for k, v in response.items() if k != "raw_response"}
+                raw = response.get("raw_response")
+                record["raw_response"] = raw.model_dump(mode="json", exclude_none=True) if hasattr(raw, "model_dump") else None
+                record["execution"] = "succeeded"
+                return response
+            except BaseException as error:
+                record.update(execution="failed", error_type=type(error).__name__)
+                raise
+            finally:
+                record.update(wall_seconds=time.monotonic() - started, request_trace=self.last_request_trace)
+                try:
+                    write_json(Path(root) / "model_calls" / f"{time.time_ns()}-{uuid.uuid4().hex}.json", record)
+                except Exception:
+                    logging.getLogger(__name__).exception("Model evidence recording failed")
+    return RecordedLLM(**models["generation"])
+
+
+class EventRecorder(logging.Handler):
+    """Capture the existing sanitized operational envelope without intercepting HTTP."""
+    def __init__(self, path):
+        super().__init__(logging.DEBUG)
+        self.path = Path(path)
+
+    def emit(self, record):
+        event = getattr(record, "msc_event", None)
+        if event is not None:
+            with self.path.open("a") as stream:
+                stream.write(json.dumps(event, sort_keys=True) + "\n")
+
+
+def make_atlas(root, config):
+    from agentic_curator import QueryGenerator, ThematicReviewer, OntologyHarmonizer
+    from ThematicAtlases.bootstrap import AtlasRuntimeFactory
+    from ThematicAtlases.harmonizer import AtlasHarmonizer
+    llm = make_llm(root, config["models"])
+    def build_harmonizer():
+        store, _ = make_store(root, config["models"])
+        return OntologyHarmonizer(ontostore=store, llm=llm, egress_classification="public")
+    factory = AtlasRuntimeFactory(resource_profile="standard", metadata_repositories=["geo", "arrayexpress"],
+        reviewer_factory=lambda **kwargs: ThematicReviewer(llm=llm, egress_classification="public", **kwargs))
+    return factory.build_atlas(
+        metadata={"atlas_id": "sporadic-inclusion-body-myositis-reference", "title": "Human skeletal-muscle inclusion body myositis transcriptomics", "description": THEME},
+        query_generator=QueryGenerator(llm=llm, egress_classification="public"),
+        harmonizer=AtlasHarmonizer(ontology_harmonizer_factory=build_harmonizer, max_workers=1),
+        runtime_provenance=config, debug_snapshots=True)
+
+
+def run_phase(root, phase):
+    root = Path(root).resolve()
+    config = read_json(root / "configuration.json")
+    observed = runtime_identity()
+    require_runtime(config["runtime"], observed)
+    write_json(root / "invocations" / f"{time.time_ns()}-{phase}.json",
+               {"phase": phase, "runtime": observed, "runner_sha256": digest(__file__), "pid": os.getpid()})
+    if phase != "discovery":
+        views = views_for(root)
+        inventory = target_inventory(views.metadata() if phase == "complete" else views.discovery())
+        require_small(inventory)
+    if phase == "complete":
+        references = read_json(root / "references.json")
+        require_references(references, inventory)
+        if views.store.items("thematic_review") and not (root / "reference_seal.json").exists():
+            raise ValueError("references cannot first be sealed after review has begun")
+        seal = {"sha256": digest(root / "references.json"), "accessions": inventory["accessions"]}
+        if (root / "reference_seal.json").exists() and read_json(root / "reference_seal.json") != seal:
+            raise ValueError("sealed references changed")
+        write_json(root / "reference_seal.json", seal)
+    atlas = make_atlas(root, config)
+    try:
+        with measured(root, phase):
+            if phase == "discovery":
+                if list((root / "runs").glob("*/00_run_manifest.json")):
+                    raise ValueError("existing discovery trace; use resume instead of restarting")
+                atlas.create_atlas(theme=THEME, out=str(root / "atlas.json"), generate_queries=True,
+                    max_generated_queries=1, metadata_repositories=["geo", "arrayexpress"],
+                    collect_metadata=True, scrape_fulltext_accessions=True, thematic_review=True,
+                    review_filter="not_relevant", prune_accessions=True, review_before_metadata=False,
+                    dev_trace=True, dev_out_dir=str(root / "runs"), stop_after="accession-graph",
+                    harmonization_options=HARMONIZATION_OPTIONS,
+                    harmonization_details_out=str(root / "harmonization_details.json"),
+                    unsupported_accessions_out=str(root / "unsupported_accessions.json"))
+            else:
+                atlas.resume(dev_out_dir=str(root / "runs"), run_id=trace_directory(root).name,
+                             stop_after="metadata" if phase == "metadata" else None)
+    except BaseException as error:
+        write_json(root / f"{phase}-failure.json", {"type": type(error).__name__, "message": str(error)})
+        raise
+    views = views_for(root)
+    records = views.discovery() if phase == "discovery" else views.metadata()
+    inventory = target_inventory(records)
+    write_json(root / f"{phase}-inventory.json", inventory)
+    write_json(root / f"{phase}-evidence.json", {"records": records, "queries": views.resolved_queries(),
+                                               "publications": views.publications()})
+    require_small(inventory)
+    if phase == "complete":
+        from ThematicAtlases.domain import AtlasDocument
+        AtlasDocument.load(root / "atlas.json").validate()
+        write_json(root / "completion.json", {"validated": True, "atlas_sha256": digest(root / "atlas.json")})
+
+
+def review_assessments(items):
+    """Keep invalid/failed decisions separate from biological negative labels."""
+    labels = {}
+    def visit(value):
+        if isinstance(value, dict):
+            accession = value.get("accession") or value.get("datalink_id")
+            judgement = value.get("judgement") or value.get("decision")
+            if accession and judgement in {"relevant", "not_relevant", "unsure", "qualifies", "exclude", "uncertain"}:
+                labels.setdefault(accession, set()).add({"qualifies": "relevant", "exclude": "not_relevant", "uncertain": "unsure"}.get(judgement, judgement))
+            for child in value.values(): visit(child)
+        elif isinstance(value, list):
+            for child in value: visit(child)
+    for item in items:
+        if item["status"] == "available":
+            payload = item.get("payload") or {}
+            visit((payload.get("review") or payload).get("accession_assessments", []))
+    return {key: sorted(values) for key, values in sorted(labels.items())}
+
+
+def build_report(root):
+    root = Path(root)
+    views = views_for(root)
+    items = {stage: views.store.items(stage) for stage in ("search_pages", "datalinks", "publication_text", "metadata_conversion", "thematic_review", "harmonization")}
+    review = views.review()
+    predicted = review_assessments(items["thematic_review"])
+    references = read_json(root / "references.json") if (root / "references.json").exists() else {"assessments": []}
+    comparisons = [{"accession": row["accession"], "reference": row["label"],
+                    "observed": predicted.get(row["accession"], []),
+                    "agreement": predicted.get(row["accession"]) == [row["label"]]}
+                   for row in references["assessments"]]
+    calls = [read_json(p) for p in sorted((root / "model_calls").glob("*.json"))]
+    tokens = Counter()
+    for call in calls:
+        usage = (call.get("raw_response") or {}).get("usage_metadata") or {}
+        for key, value in usage.items():
+            if isinstance(value, int): tokens[key] += value
+    counts = {stage: dict(sorted(Counter(item["status"] for item in rows).items())) for stage, rows in items.items()}
+    conversions = []
+    for item in items["metadata_conversion"]:
+        payload = item.get("payload") or {}
+        outcome = payload.get("outcome") or {}
+        sample_ids = [str(sample.get("iid")) for package in payload.get("packages", [])
+                      for sample in package.get("sample", []) if sample.get("iid")]
+        conversions.append({"key": item["key"], "checkpoint_status": item["status"],
+            "accession": (payload.get("provenance") or {}).get("accession"),
+            "provider": outcome.get("provider"), "execution": outcome.get("execution"),
+            "completeness": outcome.get("completeness"), "validation": outcome.get("validation"),
+            "metrics": outcome.get("metrics"), "sample_rows": len(sample_ids),
+            "distinct_sample_identifiers": len(set(sample_ids)),
+            "diagnostic_codes": dict(Counter(d.get("code", "unknown") for d in outcome.get("diagnostics", [])))})
+    events = [json.loads(line) for line in (root / "events.jsonl").read_text().splitlines()] if (root / "events.jsonl").exists() else []
+    providers = {}
+    for event in events:
+        if event["event_type"] != "provider_request":
+            continue
+        attrs = event.get("attributes") or {}
+        provider = attrs.get("provider") or event["component"]
+        total = providers.setdefault(provider, {"requests": 0, "attempts": 0, "retries": 0, "duration_seconds": 0})
+        attempts = int(attrs.get("attempts") or 1)
+        total["requests"] += 1
+        total["attempts"] += attempts
+        total["retries"] += max(0, attempts - 1)
+        total["duration_seconds"] += float(event.get("duration_seconds") or 0)
+    return {"benchmark": "myositis-native-ta-reference-v1", "reference_type": references.get("reference_type"),
+            "runtime": read_json(root / "configuration.json"), "resolved_queries": views.resolved_queries(),
+            "publications": len(views.publications()), "discovery": target_inventory(views.discovery()),
+            "metadata": target_inventory(views.metadata()), "retained": target_inventory(review["accessions"]),
+            "checkpoint_status_counts": counts, "review_comparisons": comparisons,
+            "conversions": conversions,
+            "review_agreement": {"agree": sum(row["agreement"] for row in comparisons),
+                "assessed": len(comparisons), "unresolved_or_conflicting": sum(len(row["observed"]) != 1 for row in comparisons)},
+            "model_calls": len(calls), "model_calls_by_stage": dict(Counter(str(call.get("call_name")) for call in calls)),
+            "reported_token_usage": dict(tokens),
+            "observed_provider_request_events": providers,
+            "conversion_summaries": [event for event in events if event["event_type"] == "conversion_finished"],
+            "stage_events": [event for event in events if event["event_type"] in {"stage_finished", "stage_completed"}],
+            "measurements": [read_json(p) for p in sorted((root / "measurements").glob("*.json"))],
+            "completion": read_json(root / "completion.json") if (root / "completion.json").exists() else None,
+            "limitations": ["Agent-reviewed references are not expert gold standards.",
+                "Accession counts are not independent cohorts; sample identifiers are not unique donors.",
+                "Warm ontology indexes, fresh run checkpoints; live timings are one observational baseline.",
+                "Offline reconstruction does not repeat live retrieval or model inference."]}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=("prepare", "discovery", "metadata", "complete", "report"))
+    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--source-cache", type=Path)
+    parser.add_argument("--model-config", type=Path)
+    args = parser.parse_args()
+    if args.command == "report":
+        write_json(args.root / "benchmark_report.json", build_report(args.root))
+        return
+    args.root.mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s",
+                        handlers=[logging.FileHandler(args.root / f"{args.command}.log"), logging.StreamHandler()])
+    for handler in logging.getLogger().handlers:
+        handler.setLevel(logging.INFO)
+    logging.getLogger().addHandler(EventRecorder(args.root / "events.jsonl"))
+    logging.getLogger("meta_standards_converter.operations").setLevel(logging.DEBUG)
+    for name in ("urllib3", "httpx", "httpcore", "google.auth"):
+        logging.getLogger(name).setLevel(logging.WARNING)
+    def interrupt(signum, frame):
+        raise KeyboardInterrupt(f"signal {signum}")
+    signal.signal(signal.SIGTERM, interrupt)
+    if args.command == "prepare":
+        if not args.source_cache or not args.model_config:
+            parser.error("prepare requires --source-cache and --model-config")
+        with measured(args.root, "cache-setup"):
+            prepare(args.root, args.source_cache, args.model_config)
+    else:
+        run_phase(args.root, args.command)
+
+
+if __name__ == "__main__":
+    main()

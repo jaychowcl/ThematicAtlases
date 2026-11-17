@@ -1,0 +1,89 @@
+# Small myositis TA atlas and reference benchmark
+
+<a id="purpose"></a>
+## Purpose and scientific boundary
+
+This case study exercises native ThematicAtlases metadata discovery, MSC
+conversion, grounded thematic review, and ontology harmonization for human
+skeletal-muscle biopsies containing identifiable sporadic inclusion body myositis
+(IBM) samples. Bulk RNA-seq, expression microarrays, single-cell RNA-seq and
+single-nucleus RNA-seq are eligible. Mixed cohorts retain their comparators.
+Blood-only, culture-only, animal-only, hereditary-myopathy, miRNA-only and
+immune-repertoire-only experiments do not qualify.
+
+The benchmark is a new reference baseline. Historical October myositis attempts
+did not complete an atlas and are not a controlled performance comparison.
+Reference assessments are agent-reviewed and source-cited, not expert gold
+standards. Dataset accessions, independent cohorts, sample identifiers and donors
+are different counting units.
+
+<a id="workflow"></a>
+## Workflow and interfaces
+
+The focused runner is
+`python -m benchmark_ThematicAtlases.benchmark_myositis COMMAND --root ROOT`.
+Commands are `prepare`, `discovery`, `metadata`, `complete`, and `report`.
+`prepare` additionally requires `--source-cache` and `--model-config`; the model
+configuration contains the existing pilot's `models.generation` and
+`models.embedding` options. Copy a quiescent ontology snapshot independently into
+`ROOT/ontostore` before preparation; hardlinks and nonempty source WALs are
+rejected. Only the copy is rebased, its inherited external-response cache is
+cleared, and its public ontology configuration is installed.
+
+The runner composes `AtlasRuntimeFactory`, `QueryGenerator`, `ThematicReviewer`
+and `AtlasHarmonizer`. `Atlas.create_atlas` generates at most one query and pauses
+after `accession-graph`; `Atlas.resume` then pauses after `metadata`. Both gates
+require 1–49 distinct supported review identities. Discovery may contain more
+publications than datasets. Native repository alias handling remains authoritative;
+the gate never truncates results or treats every identifier as an independent study.
+
+Before `complete`, place `references.json` in the run root. It must identify
+`reference_type` as `agent-reviewed, not expert gold standard` and contain one
+assessment per candidate with `accession`, `label` (`relevant`, `not_relevant`,
+`unsure`), `rationale`, and `evidence`. References are sealed before the first
+pipeline review. The final phase resumes with `review_filter="not_relevant"`,
+grounded accession pruning, standard resource limits and one harmonization
+worker. Uncertain and failed decisions remain visible. The validated final
+`atlas.json` is a metadata atlas; expression matrices are not downloaded.
+
+The ontology policy is deliberately cache-only: exact and semantic lookup,
+target checking and model judging remain enabled; OLS fallback, ontology
+downloads and missing lexical/semantic index builds are forbidden. This avoids
+the uncached-ontology download that stopped an earlier pilot. Prepared ontology
+indexes are warm; run checkpoints and model responses are fresh. The cached
+public sources' dates remain part of the benchmark and are not described as the
+latest ontology releases.
+
+<a id="evidence"></a>
+## Evidence and reproducibility
+
+The run root contains the frozen configuration, source hashes, actual package
+origins and Git identities for every invocation, ontology snapshot inventory,
+queries, discovery/metadata evidence, reference seal, model-call evidence,
+sanitized operational events, phase timings, SQLite checkpoints, final atlas,
+and benchmark report. Python/package/source drift prevents continuation;
+documentation-only or benchmark-only commits are recorded without invalidating
+unchanged production source hashes.
+
+`report` reads `CheckpointViews` and saved evidence without constructing model or
+provider clients. It reproduces discovery, conversion/review/harmonization
+checkpoint counts, reference agreement, unresolved/conflicting decisions,
+reported model tokens and observed provider events. It does not rerun the live
+search, metadata conversion or model inference. Failed model output is never
+reclassified as a biological negative. Stage wall/CPU measurements exclude
+manual assessment pauses; process peak RSS is a high-water mark, not additive
+across phases. Cache preparation is reported separately.
+
+<a id="validation"></a>
+## Validation
+
+Focused tests cover 0/1/49/50 candidates, duplicate and unsupported identifiers,
+runtime mismatch, missing references, reference coverage, partial metadata,
+pause/resume, failed/conflicting reviews and cache-only guards. Existing TA
+recovery tests, AC candidate preparation and MSC ArrayExpress fallback tests
+are run before live execution. Previous full-suite waivers remain waivers.
+
+Run evidence is local under the parent workspace's ignored
+`.dev/myositis-baseline-20261117/`. Scientific results and final validation will be
+recorded here when execution completes; this initial harness commit does not
+claim a completed atlas.

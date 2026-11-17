@@ -2,6 +2,9 @@
 
 # ThematicAtlases
 
+For the bounded native-TA pilot and its reproducible evidence, see the
+[small myositis atlas case study](docs/myositis-case-study.md).
+
 Build publication-driven, reviewable, and ontology-harmonized atlases of biomedical datasets.
 
 ## Description
