@@ -70,6 +70,13 @@ indexes are warm; run checkpoints and model responses are fresh. The cached
 public sources' dates remain part of the benchmark and are not described as the
 latest ontology releases.
 
+The independent copy enables 17 public ontology frameworks; unconfigured files
+in the inherited snapshot are inventoried but are not active lookup frameworks.
+Initial read-only SQLite inspection created WAL/SHM sidecars beside the source
+database. The final artifact-freezing step checks the source database's SHA-256
+against its initial value; it does not claim the entire cache directory was
+untouched byte-for-byte.
+
 <a id="evidence"></a>
 ## Evidence and reproducibility
 
@@ -87,6 +94,17 @@ metadata collection, before thematic review; it is not described as a retroactiv
 pre-discovery snapshot. The harness now captures distribution versions and
 dependency declarations on each live invocation and checks them on continuation.
 No packages were installed or upgraded for this pilot.
+
+The existing workspace environment uses Python 3.12.3, TA 6.0.0, Agentic Curator
+6.0.0 and MSC 9.0.0, with editable imports into their local source checkouts.
+The generation model is `gemini-2.5-flash`; query embeddings use
+`gemini-embedding-001` with 768 dimensions. The continued run's production source
+baseline is TA `7833bd576bc3c3a49137089fb4e446d1274e80c2`, AC
+`bf8f78f79d6547a7804054e42d828d73d3862276`, and MSC
+`da75a1cfa5610882d961082f3e79c3482e768e0e`. Later TA commits add benchmark/reporting
+code and documentation; per-invocation Git identities and production file hashes
+record that distinction. The two necessary production repairs are described
+[below](#revision-transition).
 
 `report` reads `CheckpointViews` and saved evidence without constructing model or
 provider clients. It reproduces discovery, conversion/review/harmonization
@@ -134,11 +152,28 @@ remove this cross-conversion work. The benchmark preserves these calls and their
 timings; a future collection-efficiency comparison would need its own controlled
 run and fidelity checks.
 
-`reconstruct` uses `CheckpointViews.harmonization` and the public
-`AtlasDocumentService.assemble` boundary to rebuild dataset and publication
-contents from checkpoints. It reads only the saved run/atlas identity in
+`reconstruct` uses `CheckpointViews.harmonization(datasets=...)` with the frozen
+`02_reviewed_datasets.json` input and SQLite outcomes, then the public
+`AtlasDocumentService.assemble` boundary. It also obtains publication details
+from the default checkpoint projection, matching the native resumed publisher's
+two input sources. It reads only the saved run/atlas identity in
 `completion-envelope.json`, and writes `reconstructed_atlas.json`. It does not
-copy dataset contents from the published atlas.
+copy dataset contents from the published atlas. The reviewed input snapshot is
+required alongside the database; this is not reconstruction from SQLite alone.
+
+The first offline audit exposed why that distinction matters. Default metadata
+re-projection changed seven records' diagnostics; GSE137810 and GSE153960 also
+had different metadata inputs, so their saved harmonization hashes did not match.
+Both initial reconstructions agreed with each other but differed from the native
+atlas. All 24 saved job hashes match the frozen live input. A regression failed
+before the harness repair; the original failed audit is preserved under
+`validation/reconstruction-initial/`. Production code and the published atlas
+were not changed by this offline repair. The report separately records the
+frozen live input's metadata statuses and sample identities. Its 25 retained
+records contain 22 available, two partial and one errored metadata statuses;
+the sample identities still match the published atlas. Harness commit `bca4e97`
+records the repair and explicit native-versus-detailed target counts; 33 focused
+harness and checkpoint-view tests passed.
 
 From the parent workspace, reproduce the saved report and atlas without network:
 
@@ -165,11 +200,57 @@ pause/resume, failed/conflicting reviews and cache-only guards. Existing TA
 recovery tests, AC candidate preparation and MSC ArrayExpress fallback tests
 are run before live execution. Previous full-suite waivers remain waivers.
 
-The focused benchmark/package checks passed 27 tests. An offline wheel build
-from TA `027e9a0` verified that the runner and frozen reference JSON were included
-byte-for-byte. It used the existing environment without installing dependencies
-or enabling build isolation; `validation/wheel-packaging.json` records the
-wheel and member hashes in the run directory.
+The initial benchmark/package checks passed 27 tests. After the offline
+reconstruction repair, 33 harness/checkpoint-view checks and three package checks
+passed. Offline wheel builds from TA `027e9a0` and the final harness revision
+`bca4e97` verified the runner and frozen reference JSON byte-for-byte. They used
+the existing environment without installing dependencies or enabling build
+isolation. `validation/wheel-packaging.json` preserves the initial result;
+`validation/final-wheel/verification.json` records the final wheel/member hashes.
+
+The live runner exited successfully after validating the published schema-1.1
+`AtlasDocument`. Its native run status is `partial`: 25 datasets and eight
+publications, with 17 harmonized datasets and eight failed datasets. The latter
+combine seven harmonization failures and the one metadata failure; the native
+harmonized count includes the 11 degraded results discussed below. Publication
+does not remove the 22 unresolved thematic decisions.
+
+The postflight source/package identity check matched the configured runtime, and
+`pip check` reported no broken requirements.
+
+The final offline audit passed with socket connection operations blocked.
+Two isolated reconstructions were byte-identical and equal as JSON documents to
+the native atlas. Native and reconstructed file hashes differ because their
+writers use different Unicode escaping. Two independently built benchmark
+reports were byte-identical. Reference-seal, accession/sample-count,
+harmonization-count and disabled-OLS checks passed. SQLite integrity checks passed
+for the original checkpoint database and its standalone backup.
+`validation/final.json` records the assertions and exact artifact hashes.
+
+The successful audit took 909.30 wall seconds and 2,256.34 CPU seconds, including
+child processes; `/usr/bin/time` reported maximum RSS of 4,689.45 MiB, not combined
+concurrent memory. Its measurements are in `validation/final-resources.txt` and
+are separate from atlas execution. The initial failed audit remains separately
+preserved. Ten affected documentation links/anchors and two routing checks passed.
+
+All paths below are relative to the parent workspace's ignored
+`.dev/myositis-baseline-20261117/` directory:
+
+| Artifact | Purpose |
+| --- | --- |
+| `atlas.json` | Validated native partial atlas |
+| `harmonization_details.json` | All detailed target records, statuses and errors |
+| `benchmark_report.json` | Deterministic counts, reference scoring and resource observations |
+| `references.json`, `reference_seal.json` | Frozen source-cited assessments and seal |
+| `unsupported_accessions.json` | Unsupported-identifier inventory |
+| `frozen-checkpoint.sqlite3` | Consistent standalone checkpoint backup |
+| `reconstructed_atlas.json` | Document reconstructed without provider/model calls |
+| `validation/final.json` | Final audit results and principal artifact hashes |
+| `artifact_manifest.json` | File hashes for the retained evidence bundle and ontology copy |
+
+Keep the complete run directory, including the reviewed input snapshot and
+`runs/` checkpoints, to execute the offline commands above. The standalone
+database backup does not replace those additional frozen inputs.
 
 <a id="reference-baseline"></a>
 ## Frozen reference baseline
@@ -183,6 +264,9 @@ ZENODO:10841902. The unsupported EGA record accompanies a
 [patient-biopsy single-nucleus and spatial-transcriptomics study](https://pmc.ncbi.nlm.nih.gov/articles/PMC11257986/).
 Its absence is a concrete coverage gap; this baseline is not an exhaustive IBM
 catalogue.
+
+The review inventory contains 24 GEO and two ArrayExpress identities; the final
+retained inventory contains 23 GEO and two ArrayExpress identities.
 
 The [frozen agent-reviewed assessments](../src/benchmark_ThematicAtlases/benchmark_myositis/references_20261117.json)
 contain seven positive and 19 negative labels, prepared before new pipeline review
@@ -246,6 +330,119 @@ The retained metadata has 6,437 sample rows, 3,461 distinct sample identifiers a
 2,976 identifiers shared across accessions. Neither harmonization nor a valid
 document schema can resolve these thematic-review limitations automatically.
 
+<a id="harmonization-results"></a>
+## Harmonization outcomes
+
+All 24 eligible metadata jobs reached a saved terminal outcome. Across the 25
+retained accessions, six harmonizations succeeded, 11 were degraded but usable,
+seven failed, and one was not run because usable metadata was absent. The seven
+failures were GSE17503, GSE140261, GSE175861, GSE102138, GSE3112, E-MTAB-530 and
+GSE48280. Their native error envelopes record `ValueError` without a message or
+stack trace; this baseline does not assign an unverified root cause.
+
+| Saved target outcome | Records |
+| --- | ---: |
+| Matched | 314 |
+| Skipped | 89 |
+| Unmatched | 135 |
+| Unscored | 0 |
+| Total | 538 |
+
+These are target records across the 17 usable results, not distinct ontology
+terms or independently verified correct annotations. Failed calls did work before
+their errors but did not save partial target lists. All 17 usable results have
+native publication status `review_required`; their saved queues contain 63
+pending-review entries. Publication status also reflects unmatched annotations,
+so an empty queue does not imply that annotation review is complete.
+
+The native atlas's per-dataset `harmonization.targets` arrays are empty, despite
+the 538 target records in `harmonization_details.json`. The native adapter expects
+one of four path fields (`path`, `json_path`, `pre_hz_label_path`,
+`pre_hz_field_path`); the saved AC targets use a different shape with occurrence
+records. This publication projection gap remains a measured baseline outcome.
+The report exposes native and detailed target counts separately; schema validity
+does not establish that the detailed target list was transferred.
+
+Among the seven reference-positive accessions, GSE151757 has a successful
+harmonization, GSE151758 and GSE128470 have degraded results, GSE102138, GSE3112
+and GSE48280 failed, and E-MTAB-2141 was not run. Parent/subseries overlap still
+applies to these counts. This is an auditable construction benchmark with
+unresolved curation outcomes.
+
+The 2,906-sample ALS parent GSE137810 spent 1,476.56 seconds in its ontology
+workflow, then approximately 6.5 further minutes elapsed before the next job
+started. GSE153960 contained 1,838 sample records. These large retained negative
+references demonstrate why an accession-count gate alone did not make this run
+small in processing cost.
+
+<a id="resource-use"></a>
+## Observed resource use
+
+| Measured phase | Wall seconds | CPU seconds | Process peak RSS MiB |
+| --- | ---: | ---: | ---: |
+| Cache setup | 205.51 | 103.82 | 39.11 |
+| Discovery | 449.10 | 5.65 | 102.11 |
+| Interrupted metadata attempt | 1,443.89 | 18.62 | 67.15 |
+| No-op metadata resume before pause repair | 7.29 | 6.97 | 87.85 |
+| Resumed metadata collection | 7,600.58 | 966.49 | 826.63 |
+| Review resume to pause | 1,043.64 | 434.30 | 1,282.33 |
+| Harmonization and native publication | 9,976.15 | 4,215.29 | 3,210.53 |
+
+The outer `complete` measurement was 11,019.79 seconds wall and 4,649.59 seconds
+CPU; it overlaps the review and harmonization rows and must not be added to them.
+The 0.93-second cache-readiness measurement is nested within cache setup. Initial
+copy/manual preparation, assessment pauses, and work outside each measured call
+have the coverage limits described [above](#evidence). In particular, the runner's
+post-call evidence projection and final validation are outside the measured
+harmonization/publication call. Peak RSS values are process high-water snapshots,
+not independent per-stage memory allocations.
+
+Generation made 1,245 calls and 1,245 recorded transport attempts: one query,
+one criteria derivation, 15 thematic-review calls, 39 ontology target-checking
+calls, 814 candidate judgments and 375 field assignments. These totals include
+structured-output retries. No generation transport retry was recorded. Every
+generation call reported usage and model version `gemini-2.5-flash`.
+
+| Reported generation usage | Tokens |
+| --- | ---: |
+| Prompt | 3,071,539 |
+| Candidate output | 155,052 |
+| Thoughts | 852,060 |
+| Total | 4,078,651 |
+
+The provider also reported 21,349 cached-content tokens; this is a subset of
+prompt usage, not an additional token total. All 262 query-embedding calls
+succeeded with one recorded transport attempt each. The embedding adapter does
+not expose token usage, so that measurement remains null.
+
+At Google's [standard online inference list prices](https://cloud.google.com/gemini-enterprise-agent-platform/generative-ai/pricing)
+checked on 2026-11-17, those generation tokens imply approximately **US$3.43**:
+$0.916 input and $2.518 output including thoughts. The calculation uses $0.30 per
+million ordinary input tokens, $0.03 per million cached input tokens, and $2.50
+per million output tokens. `cost-estimate.json` preserves the inputs and formula
+results. Embedding cost remains unmeasured because usage was unavailable. This
+estimate excludes Codex usage, local computing, historical ontology-index
+preparation, taxes and account-specific discounts; it is not a billing export.
+
+The instrumented MSC request events cover the preserved collection attempts,
+including work repeated after the source repair:
+
+| Provider | Requests | Attempts | Retries |
+| --- | ---: | ---: | ---: |
+| GEO FTP | 58 | 58 | 0 |
+| NCBI E-utilities | 12,322 | 12,322 | 0 |
+| ENA Portal | 12,237 | 12,240 | 3 |
+| BioStudies | 12 | 12 | 0 |
+
+There were 11,681 MSC preparation-cache hit events. These counts are separate
+from the inherited prepared ontology indexes and provider-reported cached prompt
+tokens. The instrumented OntoStore external-response-cache boundary recorded
+zero lookups and zero hits; this does not measure index reuse or other in-memory
+caches. The report retains eight instrumented TA continuation HTTP calls;
+initial discovery HTTP attempts were not instrumented. These are observed
+request-event counts, not a claim of complete transport accounting for the
+interrupted attempt.
+
 <a id="revision-transition"></a>
 ## Recorded runtime repair
 
@@ -284,7 +481,7 @@ existing pause/fork and staged-worker checks passed 46 tests. The no-op resume's
 inventory and timing are retained, and the second runtime transition is recorded
 before continuing collection. The original generated query is reused.
 
-Run evidence is local under the parent workspace's ignored
-`.dev/myositis-baseline-20261117/`. Harmonization results and final validation will
-be recorded here when execution completes; the reviewed baseline does not yet
-claim a completed atlas.
+The completed baseline and its evidence remain local. The native run's partial
+status, unresolved eligibility decisions, failed harmonizations and publication
+projection gap are preserved as benchmark findings. No remote publication was
+performed.

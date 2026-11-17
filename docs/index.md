@@ -4,7 +4,9 @@
   fewer than 50 review targets, cache-only ontology policy, independent reference
   [assessments and collection outcomes](myositis-case-study.md#reference-baseline),
   [review coverage and unresolved outcomes](myositis-case-study.md#review-results),
-  stage/provider/model measurements, checkpoint reconstruction.
+  [harmonization outcomes](myositis-case-study.md#harmonization-results),
+  [stage/provider/model measurements](myositis-case-study.md#resource-use),
+  [offline validation and artifacts](myositis-case-study.md#validation).
 
 Stable anchors route into `docs/codebase.md`. Read this file first, choose the
 relevant section id or keyword, then retrieve only that anchored section.
