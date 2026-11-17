@@ -134,7 +134,9 @@ The runtime mismatch gate rejected the changed MSC source hash before continuati
 The original configuration is preserved as
 `configuration-before-msc-response-fix.json`; `runtime-revision-change.json`
 records the explicit transition from MSC `bb391fa` to `da75a1c`. The same native
-checkpoint database is resumed with successful conversions retained. Initial
+checkpoint database is resumed. MSC's changed source fingerprint invalidates the
+earlier nine conversions for reuse, so native resume recollects them; their
+earlier outputs remain in the preserved pre-repair metadata evidence and logs. Initial
 metadata timing therefore includes the stalled interval and diagnosis; resumed
 timing is reported separately. This is a repaired case-study baseline, not a
 single-revision throughput comparison. The parent adapter's accepted pins are
@@ -148,7 +150,7 @@ requested boundary equals the current stage. Earlier completed boundaries remain
 idempotent while later work is running. Recovery/harness checks passed 31 tests;
 existing pause/fork and staged-worker checks passed 46 tests. The no-op resume's
 inventory and timing are retained, and the second runtime transition is recorded
-before continuing the remaining collection.
+before continuing collection. The original generated query is reused.
 
 Run evidence is local under the parent workspace's ignored
 `.dev/myositis-baseline-20261117/`. Scientific results and final validation will be
