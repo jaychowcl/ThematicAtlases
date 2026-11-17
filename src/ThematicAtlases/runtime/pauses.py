@@ -116,6 +116,10 @@ class AtlasPauseController:
             return None
         if STOP_AFTER_STAGES.index(current_stage) < STOP_AFTER_STAGES.index(stop_after):
             return None
+        if current_stage == stop_after and current.get("state") not in {"paused", "complete"}:
+            # A persisted stage position is also written before its work starts.
+            # After interruption, replay the unfinished stage over its checkpoints.
+            return None
         if current.get("published") and (trace.directory / "06_final_atlas.json").is_file():
             return context._read_checkpoint(trace.directory / "06_final_atlas.json")
         from ThematicAtlases.runtime.views import CheckpointViews

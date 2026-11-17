@@ -114,6 +114,42 @@ pause/resume, failed/conflicting reviews and cache-only guards. Existing TA
 recovery tests, AC candidate preparation and MSC ArrayExpress fallback tests
 are run before live execution. Previous full-suite waivers remain waivers.
 
+<a id="revision-transition"></a>
+## Recorded runtime repair
+
+The first metadata attempt completed nine conversion checkpoints, then received
+an SRA HTTP 400 while enriching GSE102138. Its streamed response was not closed.
+The next request waited indefinitely for the thread's sole pooled connection;
+the preserved interruption traceback ends in urllib3's connection-pool queue.
+The pilot was gracefully interrupted, preserving its checkpoints and diagnostics.
+
+An offline regression reproduced the unreleased response after HTTP and body-size
+failures. MSC commit `da75a1cfa5610882d961082f3e79c3482e768e0e` closes the response
+in `finally`, including successful reads and parse-rejection paths. The focused
+checks passed 38 tests plus 2 subtests, and related enrichment/XML/TA-resume checks
+passed 70 tests plus 2 subtests. This changes response ownership, not metadata
+schemas or conversion options.
+
+The runtime mismatch gate rejected the changed MSC source hash before continuation.
+The original configuration is preserved as
+`configuration-before-msc-response-fix.json`; `runtime-revision-change.json`
+records the explicit transition from MSC `bb391fa` to `da75a1c`. The same native
+checkpoint database is resumed with successful conversions retained. Initial
+metadata timing therefore includes the stalled interval and diagnosis; resumed
+timing is reported separately. This is a repaired case-study baseline, not a
+single-revision throughput comparison. The parent adapter's accepted pins are
+unchanged; this local repair is recorded as a pilot runtime override.
+
+The first resume exposed a second recovery defect: TA interpreted a stage position
+of `metadata/running` as an already completed metadata pause, leaving 13 supported
+targets pending. A regression for interrupted metadata and review stages failed
+before the fix. The pause controller now requires `paused` or `complete` when the
+requested boundary equals the current stage. Earlier completed boundaries remain
+idempotent while later work is running. Recovery/harness checks passed 31 tests;
+existing pause/fork and staged-worker checks passed 46 tests. The no-op resume's
+inventory and timing are retained, and the second runtime transition is recorded
+before continuing the remaining collection.
+
 Run evidence is local under the parent workspace's ignored
 `.dev/myositis-baseline-20261117/`. Scientific results and final validation will be
 recorded here when execution completes; this initial harness commit does not

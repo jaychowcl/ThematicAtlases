@@ -92,6 +92,28 @@ def test_resume_cli_forwards_retry_selections(monkeypatch, tmp_path) -> None:
     ]
 
 
+@pytest.mark.parametrize("stage", ["metadata", "review"])
+def test_resume_replays_interrupted_stage_instead_of_completed_pause(tmp_path, stage):
+    run_dir = _run_dir(tmp_path, {"atlas_out": None, "theme": "pilot"})
+    CheckpointStore(run_dir / "atlas_run.sqlite3").set_meta("pipeline_position", {"stage": stage, "state": "running"})
+    calls = []
+
+    class RecordingAtlas(Atlas):
+        def _collect_for_internal(self, options):
+            calls.append(options)
+            return {"accessions": [], "publication_texts": {}}
+
+        def _pause_at_stage(self, *, trace, stage, result):
+            return result
+
+        def _write_resumed_outputs(self, **kwargs):
+            return {"incorrect_noop": True}
+
+    result = RecordingAtlas(metadata={}).resume(dev_out_dir=str(run_dir.parent), run_id=run_dir.name, stop_after=stage)
+    assert len(calls) == 1, "running is not a completed pause"
+    assert result == {"accessions": [], "publication_texts": {}}
+
+
 def test_resume_rejects_review_decisions_for_a_different_run_before_mutation(
     tmp_path,
 ) -> None:
