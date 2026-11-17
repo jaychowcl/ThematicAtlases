@@ -79,7 +79,13 @@ def runtime_identity():
             "git_status": subprocess.check_output(
                 ["git", "-C", str(repo), "status", "--porcelain"], text=True),
         }
-    return {"python": sys.version, "executable": sys.executable, "packages": packages}
+    dependencies = {distribution.metadata["Name"]: {
+        "version": distribution.version,
+        "requires_python": distribution.metadata.get("Requires-Python"),
+        "requires_dist": sorted(distribution.requires or [])}
+        for distribution in importlib.metadata.distributions()}
+    return {"python": sys.version, "executable": sys.executable, "packages": packages,
+            "dependencies": dict(sorted(dependencies.items()))}
 
 
 def require_runtime(expected, observed):
@@ -88,6 +94,8 @@ def require_runtime(expected, observed):
     for key in ("python", "executable"):
         if expected[key] != observed[key]:
             raise ValueError(f"runtime mismatch: {key}")
+    if "dependencies" in expected and expected["dependencies"] != observed.get("dependencies"):
+        raise ValueError("runtime mismatch: dependencies")
     for name, item in expected["packages"].items():
         current = observed["packages"][name]
         for key in ("version", "origin", "source_hashes"):

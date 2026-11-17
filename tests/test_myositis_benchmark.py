@@ -37,6 +37,15 @@ def test_runtime_mismatch_blocks_source_drift_but_records_harness_commits():
         pilot.require_runtime(identity, other)
 
 
+def test_runtime_mismatch_blocks_dependency_version_or_metadata_drift():
+    identity = {"python": "3", "executable": "/venv/python", "packages": {},
+                "dependencies": {"requests": {"version": "1", "requires_dist": []}}}
+    changed = deepcopy(identity)
+    changed["dependencies"]["requests"]["version"] = "2"
+    with pytest.raises(ValueError, match="dependencies"):
+        pilot.require_runtime(identity, changed)
+
+
 def test_empty_wal_is_not_uncommitted_data(tmp_path):
     (tmp_path / "sqlite").mkdir()
     wal = tmp_path / "sqlite/ontologies.sqlite3-wal"
