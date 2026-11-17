@@ -789,8 +789,9 @@ which retains source values, `hz_*` evidence and provenance. ThematicAtlases
 publishes that canonical metadata in Atlas v1. GSK's own field names and
 scientific selection rules remain unchanged.
 
-Pass `replacement_profile=profile` directly to MSC JSON2AE, JSON2TSV,
-JSON2H5AD or JSON2OBS conversion methods (including manifest/batch methods).
+For MAGE-TAB, use `Converter.convert(..., out_type="magetab",
+output_options={"replacement_profile": profile})`. The retained JSON2TSV,
+JSON2H5AD and JSON2OBS APIs accept `replacement_profile=profile` directly.
 The CLI equivalents are mutually exclusive `--replacement-profile JSON` and
 `--replacement-profile-file PATH`. Supplying a profile activates replacement.
 No profile preserves ordinary destination values. Profiles retain schema `1.0`,
@@ -832,6 +833,8 @@ json2tsv atlas.json --replacement-profile-file export-policy.json --out tables
 - [Public API reference](docs/codebase.md#public-api-reference)
 - [Principal workflows](docs/codebase.md#principal-workflows)
 - [Extension guidance](docs/codebase.md#extension-and-change-guidance)
+
+Current metadata integration requires MSC `>=9,<10`; see the [MSC 9 migration](docs/codebase.md#msc9-metadata-pipeline) for typed options and preserved checkpoint contracts.
 
 ## Authors
 

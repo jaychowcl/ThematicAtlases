@@ -17,7 +17,7 @@ def test_pyproject_declares_direct_runtime_and_development_dependencies() -> Non
     assert "google-auth>=2,<3" in dependencies
     assert "requests>=2.31,<3" in dependencies
     assert "agentic-curator>=6,<7" in dependencies
-    assert "meta-standards-converter>=8,<9" in dependencies
+    assert "meta-standards-converter>=9,<10" in dependencies
     assert not any("git+" in value for value in dependencies)
     assert "pytest>=8" in project["optional-dependencies"]["dev"]
 

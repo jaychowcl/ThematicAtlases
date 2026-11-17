@@ -22,11 +22,11 @@ def test_unified_adapter_defaults_limits_metrics_and_offline_reuse(tmp_path,wrap
     assert second[0]['publications']==[{'pmid':'2'}]
     assert second[0]['metadata_source']=='msc.convert'
     assert converter.calls[0][1]['out_type']=='json'
-    assert converter.calls[0][1]['enrichment']=='standard'
-    options=converter.calls[0][1]['options']
-    assert options['expand_studies']
-    assert options['resource_overrides']['max_xml_bytes']==4096
-    assert options['resource_overrides']['network_workers']==2
+    assert converter.calls[0][1]['preparation'].enrichment=='standard'
+    options=converter.calls[0][1]['runtime'].resource_profile
+    assert converter.calls[0][1]['preparation'].expand_studies
+    assert options.max_xml_bytes==4096
+    assert options.network_workers==2
     assert (wrapper.provider_attempts,wrapper.retry_count,wrapper.rate_wait_seconds)==(2,1,.5)
     assert len(converter.calls)==1
 

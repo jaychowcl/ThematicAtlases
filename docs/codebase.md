@@ -2087,7 +2087,7 @@ skipped, failed, full-text, fallback, and missing counts.
 `ThematicAtlases.harmonizer.AtlasHarmonizer` accepts an optional shared
 `ontostore`, iterates atlas accessions, builds ordered publication context from
 non-empty publication titles and abstracts, canonicalizes dictionary or list
-`accession_metadata` with MSC 8, requests an Agentic-built MSC patch 3.2,
+`accession_metadata` with MSC 9, requests an Agentic-built MSC patch 3.2,
 applies it copy-on-write, and revalidates the resulting typed packages. MSC
 partitions document operations and attaches immutable package-local fragments
 under `extensions.msc_harmonization`; the extension survives Atlas documents,
@@ -2646,7 +2646,8 @@ making the dependency direction one-way and inspectable.
 <a id="msc6-source-migration"></a>
 ## MSC 6 source-service migration
 
-GEO and ArrayExpress converter classes now use explicit uppercase names. Provider
+Historical MSC 6 record; current metadata callers use [MSC 9](#msc9-metadata-pipeline).
+At this cutover, GEO and ArrayExpress converter classes used explicit uppercase names. Provider
 imports use `meta_standards_converter.sources`; enrichment uses
 `meta_standards_converter.metadata.enrichment`. Source serialization is unchanged.
 
@@ -2675,8 +2676,9 @@ which retains source values, `hz_*` evidence and provenance. ThematicAtlases
 publishes that canonical metadata in Atlas v1. GSK's own field names and
 scientific selection rules remain unchanged.
 
-Pass `replacement_profile=profile` directly to MSC JSON2AE, JSON2TSV,
-JSON2H5AD or JSON2OBS conversion methods (including manifest/batch methods).
+For MAGE-TAB, use `Converter.convert(..., out_type="magetab",
+output_options={"replacement_profile": profile})`. The retained JSON2TSV,
+JSON2H5AD and JSON2OBS APIs accept `replacement_profile=profile` directly.
 The CLI equivalents are mutually exclusive `--replacement-profile JSON` and
 `--replacement-profile-file PATH`. Supplying a profile activates replacement.
 No profile preserves ordinary destination values. Profiles retain schema `1.0`,
@@ -2884,3 +2886,36 @@ confidence. Dataset MINiML writes use MSC 3.1 and depth-qualified ancestor names
 checkpoint payload version 2 rejects incompatible previous wire contracts. MSC owns
 legacy patch hashes and typed rendering/parsing. AC's existing egress APIs remain
 required by configured callers.
+
+<a id="msc9-metadata-pipeline"></a>
+## MSC 9 metadata pipeline
+
+MSC 9 replaces the standalone GEO2JSON, AE2JSON, GEO2AE and JSON2AE Python
+converters with `Converter.convert`. Named CLI commands remain thin adapters to
+the same stages: discover and validate the request, load and parse source data,
+validate loaded metadata, expand and prepare, validate prepared metadata,
+construct output, then publish the structured outcome. `PreparationPolicy`
+controls optional enrichment and expansion; `RuntimeOptions` controls resources,
+retrieval budgets and execution. Format settings stay in `input_options` and
+`output_options`. Input manifests now use version 2; an input policy replaces the
+call policy in full. Obsolete flat options and aliases are rejected.
+
+The default is standard enrichment with expansion enabled. Use
+`PreparationPolicy(enrichment="off", expand_studies=False)` to disable optional
+retrieval. Accession loading and required remote inputs still need retrieval.
+MAGE-TAB preparation resolves publication and run evidence before construction;
+constructors and renderers have no provider clients. Parent-publication evidence
+can be retrieved without adding the parent as an output study.
+
+ThematicAtlases passes `PreparationPolicy(enrichment=settings["enrichment"],
+expand_studies=True)` and `RuntimeOptions(resource_profile=profile)` through
+`MetadataConversionAdapter`. It retains valid partial results and all returned
+packages. Existing checkpoint fingerprints, normalized enrichment settings and
+MSC source-version identity rules remain unchanged; MSC 9 uses its own version
+identity. Historical checkpoints are preserved.
+
+All three consumers require MSC `>=9,<10`. This API change does not change MINiML
+3.1, harmonization-patch 3.2 or Atlas document versions. Saved evidence is not
+rewritten. Accepted source pins are promoted only after offline integration checks.
+
+The complete offline consumer suite for this migration: 833 passed, 4 live-provider tests skipped.

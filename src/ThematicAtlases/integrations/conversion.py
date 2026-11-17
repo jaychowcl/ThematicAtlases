@@ -10,7 +10,7 @@ import time
 from uuid import uuid4
 from ThematicAtlases.runtime.metadata_recovery import current_retry_scope, retry_at
 
-from meta_standards_converter.converters import Converter
+from meta_standards_converter.converters import Converter, PreparationPolicy, RuntimeOptions
 from meta_standards_converter.runtime_contracts import ResourceProfile, get_resource_profile
 from meta_standards_converter.sources.contracts import request_metrics
 from ThematicAtlases.miniml_boundary import checkpoint_packages, checkpoint_payload
@@ -68,10 +68,11 @@ class MetadataConversionAdapter:
                     scope.attempted.add(key)
                 trigger = 'provider_recovery' if automatic and saved.get('error_type') != 'ManualRetry' else 'manual' if saved and saved.get('error_type') == 'ManualRetry' else 'collection'
                 try:
-                    profile = asdict(self.profile)
-                    profile_name = profile.pop("name")
-                    batch = self.converter.convert(accession, out_type="json", enrichment=self.settings["enrichment"],
-                        options={"expand_studies": True, "resource_profile": profile_name, "resource_overrides": profile})
+                    batch = self.converter.convert(
+                        accession, out_type="json",
+                        preparation=PreparationPolicy(enrichment=self.settings["enrichment"], expand_studies=True),
+                        runtime=RuntimeOptions(resource_profile=self.profile),
+                    )
                     if len(batch.items) != 1:
                         raise ValueError("one study conversion must return exactly one input outcome")
                     outcome = batch.items[0]

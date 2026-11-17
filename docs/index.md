@@ -322,7 +322,7 @@ Use `--query <keyword>` when the id is unknown.
   title: [Runtime And Packaging](codebase.md#runtime-and-packaging)
   anchor: runtime-and-packaging
   purpose: Python, setuptools, exact-platform hashed runtime lock, deterministic CycloneDX SBOM, fail-closed release evidence, independent v1 dependencies, editable install, tests, and console command.
-  keywords: pyproject, Python 3.10, version 6.0.0, Agentic Curator 6, MSC 8, retained patch 3.2, msc_harmonization, pylock, SHA-256, CycloneDX, SBOM, advisory snapshot, signed artifact, security SLA, MSC MINiML 3.0/3.1, pytest, thematic-atlas
+  keywords: pyproject, Python 3.10, version 6.0.0, Agentic Curator 6, MSC 9, retained patch 3.2, msc_harmonization, pylock, SHA-256, CycloneDX, SBOM, advisory snapshot, signed artifact, security SLA, MSC MINiML 3.0/3.1, pytest, thematic-atlas
 
 - id: public-api
   title: [Public API Route](codebase.md#public-api)
@@ -467,3 +467,5 @@ Use `--query <keyword>` when the id is unknown.
   anchor: curation-policy-v11
   purpose: Existing filtering, historical policy transport, criterion limits and checkpoint invalidation.
   keywords: max_review_criteria, MAX_CRITERIA, review contract 12, historical publication_policy, confidence, Atlas 1.1, MINiML 3.1, egress
+
+- [MSC 9 metadata pipeline](codebase.md#msc9-metadata-pipeline): typed preparation/runtime options, canonical converter, independent expansion, partial outcomes, consumer migration and preserved checkpoints.

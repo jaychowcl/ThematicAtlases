@@ -43,8 +43,8 @@ def test_completed_conversion_reused_with_all_packages_and_current_provenance(tm
     assert len(first) == len(again) == 2
     assert all(r["publications"] == [{"pmid": "2"}] for r in again)
     assert len(converter.calls) == 1
-    assert converter.calls[0][1]["enrichment"] == "standard"
-    assert converter.calls[0][1]["options"]["expand_studies"] is True
+    assert converter.calls[0][1]["preparation"].enrichment == "standard"
+    assert converter.calls[0][1]["preparation"].expand_studies is True
     assert set(store.stage_status_counts()) == {"metadata_conversion"}
 
 
