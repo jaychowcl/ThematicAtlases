@@ -181,6 +181,15 @@ def cache_only_store_class():
     from agentic_curator.ontology.store import OntoStore
 
     class CachedOntoStore(OntoStore):
+        def get_cached_response(self, provider, operation, parameters, **kwargs):
+            result = super().get_cached_response(provider, operation, parameters, **kwargs)
+            log = getattr(self, "benchmark_cache_log", None)
+            if log is not None:
+                with log.open("a") as stream:
+                    stream.write(json.dumps({"provider": provider, "operation": operation,
+                                             "hit": result is not None}, sort_keys=True) + "\n")
+            return result
+
         def download(self, name):
             raise RuntimeError(f"cache-only pilot forbids ontology download: {name}")
 
@@ -232,6 +241,7 @@ def make_store(root, models):
     store = cls(storage_dir=Path(root) / "ontostore", ontology_frameworks=frameworks,
                 embedding_provider=RecordedEmbeddings(**models["embedding"]),
                 resource_profile="standard")
+    store.benchmark_cache_log = Path(root) / "ontology_cache_calls.jsonl"
     store.protect_frameworks(tuple(frameworks))
     store.install_field_catalogue(store.DEFAULT_FIELDS)
     if set(store.ontology_frameworks) != set(frameworks):
@@ -452,8 +462,26 @@ def run_phase(root, phase):
     require_small(inventory)
     if phase == "complete":
         from ThematicAtlases.domain import AtlasDocument
-        AtlasDocument.load(root / "atlas.json").validate()
+        document = AtlasDocument.load(root / "atlas.json")
+        document.validate()
+        mapping = document.to_mapping()
+        write_json(root / "completion-envelope.json", {"atlas": mapping["atlas"], "run": mapping["run"]})
         write_json(root / "completion.json", {"validated": True, "atlas_sha256": digest(root / "atlas.json")})
+
+
+def reconstruct_atlas(root):
+    """Rebuild dataset/publication contents from checkpoints and frozen run identity."""
+    from ThematicAtlases.publication.documents import AtlasDocumentService
+    from ThematicAtlases.domain import RunStatus
+    envelope = read_json(Path(root) / "completion-envelope.json")
+    run = envelope["run"]
+    records, details = views_for(root).harmonization()
+    config = run["config"]
+    return AtlasDocumentService().assemble(records, atlas_metadata=envelope["atlas"],
+        run_id=run["run_id"], created_at=run["created_at"], theme=envelope["atlas"]["theme"],
+        config={**config["options"], "queries": config["queries"],
+                "metadata_repositories": config["metadata_repositories"]},
+        run_status=RunStatus(run["status"]), harmonization_details=details).to_mapping()
 
 
 def review_assessments(items):
@@ -562,6 +590,8 @@ def build_report(root):
         total["retries"] += max(0, attempts - 1)
         total["duration_seconds"] += float(event.get("duration_seconds") or 0)
     final = read_json(root / "atlas.json") if (root / "completion.json").exists() else None
+    cache_log = root / "ontology_cache_calls.jsonl"
+    cache_calls = [json.loads(line) for line in cache_log.read_text().splitlines()] if cache_log.exists() else []
     return {"benchmark": "myositis-native-ta-reference-v1", "reference_type": references.get("reference_type"),
             "runtime": read_json(root / "configuration.json"), "resolved_queries": views.resolved_queries(),
             "publications": len(views.publications()), "discovery": target_inventory(views.discovery()),
@@ -580,6 +610,8 @@ def build_report(root):
             "embedding_calls": [read_json(p) for p in sorted((root / "embedding_calls").glob("*.json"))],
             "observed_ta_http_calls": [read_json(p) for p in sorted((root / "http_calls").glob("*.json"))],
             "observed_provider_request_events": providers,
+            "ontology_response_cache": {"lookups": len(cache_calls), "hits": sum(item["hit"] for item in cache_calls),
+                "scope": "OntoStore.get_cached_response; inherited response cache cleared; other in-memory caches not instrumented"},
             "conversion_summaries": [event for event in events if event["event_type"] == "conversion_finished"],
             "stage_events": [event for event in events if event["event_type"] in {"stage_finished", "stage_completed"}],
             "measurements": [read_json(p) for p in sorted((root / "measurements").glob("*.json"))],
@@ -595,13 +627,16 @@ def build_report(root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("prepare", "discovery", "metadata", "complete", "report"))
+    parser.add_argument("command", choices=("prepare", "discovery", "metadata", "complete", "report", "reconstruct"))
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--source-cache", type=Path)
     parser.add_argument("--model-config", type=Path)
     args = parser.parse_args()
     if args.command == "report":
         write_json(args.root / "benchmark_report.json", build_report(args.root))
+        return
+    if args.command == "reconstruct":
+        write_json(args.root / "reconstructed_atlas.json", reconstruct_atlas(args.root))
         return
     args.root.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s",

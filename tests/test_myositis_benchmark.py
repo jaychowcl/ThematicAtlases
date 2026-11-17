@@ -178,3 +178,21 @@ def test_report_reproduces_saved_evidence_without_network(monkeypatch, tmp_path)
     assert json.dumps(one, sort_keys=True) == json.dumps(two, sort_keys=True)
     assert one["conversions"][0]["completeness"] == "partial"
     assert one["completion"] is None
+
+
+def test_reconstruction_uses_checkpoints_without_final_atlas_or_network(monkeypatch, tmp_path):
+    import socket
+    class Views:
+        def harmonization(self):
+            return {"accessions": [{"datalink_id": "GSE1", "metadata_repository": "geo",
+                                    "metadata_status": "unavailable"}], "publication_texts": {}}, []
+    monkeypatch.setattr(pilot, "views_for", lambda root: Views())
+    monkeypatch.setattr(socket, "create_connection", lambda *a, **k: pytest.fail("network forbidden"))
+    pilot.write_json(tmp_path / "completion-envelope.json", {
+        "atlas": {"atlas_id": "pilot", "title": "Pilot", "theme": "myositis"},
+        "run": {"run_id": "run-1", "created_at": "2026-11-17T00:00:00Z", "status": "complete",
+                "config": {"queries": ["frozen"], "metadata_repositories": ["geo"], "options": {}}}})
+    result = pilot.reconstruct_atlas(tmp_path)
+    assert result["datasets"][0]["dataset_id"] == "GSE1"
+    assert result == pilot.reconstruct_atlas(tmp_path)
+    assert not (tmp_path / "atlas.json").exists()

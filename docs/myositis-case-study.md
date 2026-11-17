@@ -22,7 +22,8 @@ are different counting units.
 
 The focused runner is
 `python -m benchmark_ThematicAtlases.benchmark_myositis COMMAND --root ROOT`.
-Commands are `prepare`, `discovery`, `metadata`, `complete`, and `report`.
+Commands are `prepare`, `discovery`, `metadata`, `complete`, `report`, and
+`reconstruct`.
 `prepare` additionally requires `--source-cache` and `--model-config`; the model
 configuration contains the existing pilot's `models.generation` and
 `models.embedding` options. Copy a quiescent ontology snapshot independently into
@@ -41,7 +42,9 @@ Before `complete`, place `references.json` in the run root. It must identify
 `reference_type` as `agent-reviewed, not expert gold standard` and contain one
 assessment per candidate with `accession`, `label` (`relevant`, `not_relevant`,
 `unsure`), `rationale`, and `evidence`. References are sealed before the first
-pipeline review. The final phase resumes with `review_filter="not_relevant"`,
+pipeline review. The reviewer factory rechecks the size gate and sealed candidate
+coverage after any metadata retried by native resume. The final phase resumes with
+`review_filter="not_relevant"`,
 grounded accession pruning, standard resource limits and one harmonization
 worker. Uncertain and failed decisions remain visible. The validated final
 `atlas.json` is a metadata atlas; expression matrices are not downloaded.
@@ -72,7 +75,35 @@ reported model tokens and observed provider events. It does not rerun the live
 search, metadata conversion or model inference. Failed model output is never
 reclassified as a biological negative. Stage wall/CPU measurements exclude
 manual assessment pauses; process peak RSS is a high-water mark, not additive
-across phases. Cache preparation is reported separately.
+across phases. The outer `complete` measurement overlaps its inner review and
+harmonization measurements. Native resume can retry upstream stages, so phase
+measurements are resume-to-pause elapsed time, rather than exclusive stage time.
+Cache preparation is reported separately. Initial discovery HTTP attempts were
+not instrumented; continuation HTTP counters and MSC conversion metrics have
+separate coverage. OntoStore response-cache hits are instrumented; other internal
+in-memory caches are not counted.
+
+`reconstruct` uses `CheckpointViews.harmonization` and the public
+`AtlasDocumentService.assemble` boundary to rebuild dataset and publication
+contents from checkpoints. It reads only the saved run/atlas identity in
+`completion-envelope.json`, and writes `reconstructed_atlas.json`. It does not
+copy dataset contents from the published atlas.
+
+From the parent workspace, reproduce the saved report and atlas without network:
+
+```bash
+.venv/bin/python -B -m benchmark_ThematicAtlases.benchmark_myositis report \
+  --root .dev/myositis-baseline-20261117
+.venv/bin/python -B -m benchmark_ThematicAtlases.benchmark_myositis reconstruct \
+  --root .dev/myositis-baseline-20261117
+```
+
+A fresh live run uses a new directory and independently copied ontology snapshot,
+then `prepare`, `discovery`, and `metadata` in that order. Inspect each saved
+inventory and assess all candidates before `complete`. A newly generated query
+or changed provider results may yield a different cohort; the frozen reference
+labels apply only to this baseline. A 0/50+ gate failure requires an explicitly
+revised query/run, never truncation of the original evidence.
 
 <a id="validation"></a>
 ## Validation
