@@ -118,3 +118,53 @@ def test_newer_attempt_wins_over_stale_resume_selection(tmp_path):
         store.put('metadata_conversion','geo:GSE1',0,'available',payload=row['payload'])
         adapter.collect([{'datalink_id':'GSE1'}], store)
     assert len(converter.calls) == 1
+
+
+def fallback(*, biosamples=False):
+    result = outcome('E-MTAB-16245', partial=True)
+    item = result.items[0]
+    item.source, item.provider = 'E-MTAB-16245', 'ena'
+    item.payload[0]['source']['format'] = 'ENA'
+    item.payload[0]['extensions'] = {'insdc': {'version': '1.0', 'records': [{
+        'provider': 'ena', 'kind': 'source_fallback', 'accession': 'E-MTAB-16245',
+        'metadata': {'requested_accession': 'E-MTAB-16245', 'source': 'ena',
+                     'study': 'ERP185477', 'project': 'PRJEB104172', 'complete': False}}]}}
+    item.diagnostics.append(Diagnostic('source_partial', 'ArrayExpress metadata unavailable',
+        provider_issue=ProviderIssue('source_inaccessible', 'source_loading', SafeErrorEnvelope(
+            'MetadataSourceError', provider='biostudies', http_status=403, retry_category=RetryCategory.TERMINAL))))
+    if biosamples:
+        item.diagnostics.append(Diagnostic('source_partial', 'Optional BioSamples unavailable',
+            provider_issue=ProviderIssue('provider_http_failure', 'sample_metadata', SafeErrorEnvelope(
+                'HTTPError', provider='biosamples', http_status=500, retry_category=RetryCategory.RETRYABLE))))
+    return result
+
+
+@pytest.mark.parametrize('biosamples', [False, True])
+def test_verified_ena_fallback_checkpoint_retains_source_and_retry_boundaries(tmp_path, biosamples):
+    from ThematicAtlases.runtime.metadata_recovery import metadata_retry_scope, retryable_provider_issues
+    store = CheckpointStore(tmp_path/'fallback.sqlite')
+    converter = Converter(fallback(biosamples=biosamples), fallback(), fallback())
+    adapter = MetadataConversionAdapter('arrayexpress', converter=converter)
+    records = [{'datalink_id': 'E-MTAB-16245', 'accession_repository': 'arrayexpress'}]
+    first = adapter.collect(records, store)[0]
+    assert first['metadata_status'] == 'partial' and first['accession_metadata']
+    assert first['metadata_repository'] == 'ena'
+    assert first['accession_repository'] == 'arrayexpress'
+    assert first['datalink_id'] == 'E-MTAB-16245'
+    key = 'arrayexpress:E-MTAB-16245'
+    saved = store.get('metadata_conversion', key)
+    assert saved['payload']['input_hash'] == adapter.input_hash
+    assert saved['payload']['provenance']['accession'] == 'E-MTAB-16245'
+    issues = retryable_provider_issues(saved)
+    assert bool(issues) is biosamples
+    with metadata_retry_scope(store):
+        adapter.collect(records, store)
+        adapter.collect(records, store)
+    assert len(converter.calls) == (2 if biosamples else 1)
+    with metadata_retry_scope(store):
+        adapter.collect(records, store)
+    assert len(converter.calls) == (2 if biosamples else 1)
+    store.request_retries(items={'metadata_conversion': [key]})
+    assert adapter.collect(records, store)[0]['accession_metadata']
+    assert len(converter.calls) == (3 if biosamples else 2)
+    assert store.history('metadata_conversion', key)

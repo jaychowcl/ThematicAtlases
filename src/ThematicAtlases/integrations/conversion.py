@@ -131,8 +131,15 @@ class MetadataConversionAdapter:
                     repository = RepositoryCapabilityRegistry().for_accession(accession).repository_id
                 except ValueError:
                     repository = self.repository
+                # An accession identifies the study; verified fallback provenance
+                # identifies the repository that actually supplied its metadata.
+                metadata_repository = repository
+                if any(r.get('kind') == 'source_fallback' and r.get('provider') == 'ena'
+                       and r.get('metadata', {}).get('source') == 'ena'
+                       for r in package.get('extensions', {}).get('insdc', {}).get('records', [])):
+                    metadata_repository = 'ena'
                 item = {**base, "datalink_id": accession, "accession_metadata": package,
-                        "accession_repository": repository, "metadata_repository": repository,
+                        "accession_repository": repository, "metadata_repository": metadata_repository,
                         "metadata_status": "partial" if partial else "available",
                         "metadata_conversion": {k: v for k, v in payload.items() if k != "packages"}}
                 if accession != record.get("datalink_id"):

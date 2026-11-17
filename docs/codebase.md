@@ -76,8 +76,9 @@ Coverage includes `tests/test_provider_recovery.py` and the existing checkpoint
 end-to-end tests.
 
 Both GEO and ArrayExpress use `integrations/conversion.py::MetadataConversionAdapter`:
-`Converter.convert(accession, out_type="json", enrichment="standard",
-options={"expand_studies": True, ...saved_resource_limits})`. No output file is
+`Converter.convert(accession, out_type="json",
+preparation=PreparationPolicy(enrichment="standard", expand_studies=True),
+runtime=RuntimeOptions(resource_profile=profile))`. No output file is
 requested. Every returned canonical package becomes a record with its original
 publication associations, including related studies. Metadata-handler injection
 remains supported; conversion tests/providers inject `converter=` into wrappers.
@@ -2508,6 +2509,16 @@ projection share `MetadataConversionAdapter` with GEO. The adapter calls MSC
 and checkpoints `metadata_conversion[arrayexpress:ACCESSION]`. Default enrichment
 is `standard`, related-study expansion is enabled, and the configured resource
 limits are passed to MSC. Inject `converter=` to replace the conversion boundary.
+MSC can load a uniquely verified ENA study when BioStudies reports an inaccessible,
+missing or file-incomplete ArrayExpress source. TA retains valid partial output in
+the existing `metadata_conversion[arrayexpress:ACCESSION]` checkpoint and keeps
+the requested accession/provenance. `accession_repository` identifies the accession;
+`metadata_repository=ena` identifies the actual fallback source. The saved MSC
+mapping and diagnostics remain available to review. Confirmed access denial alone
+does not trigger automatic resume retries; a separate retryable BioSamples/provider
+issue does. Manual retry remains available, and failed retries preserve usable
+metadata. Existing input hashes and historical checkpoint identity rules are
+unchanged; MSC's changed source hash naturally identifies the new conversion code.
 See [contract 2.0](#workflow-checkpoints-v2) for statuses, retries and compatibility.
 
 <a id="geo-wrapper"></a>
