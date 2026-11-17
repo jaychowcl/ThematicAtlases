@@ -201,6 +201,38 @@ the package. Its publication still establishes reference eligibility. GSE3112's
 merged record is partial because the ArrayExpress mirror retained ambiguous
 linked-sample bindings; its direct GEO conversion completed successfully.
 
+<a id="review-results"></a>
+## Grounded review results
+
+At the review pause, six of nine publication reviews had validated output. Three
+contexts (PMIDs 41283441, 38600180 and 35383280) exhausted their two structured-output
+attempts with `InvalidModelOutputError`. Returned model text is preserved but is
+not scored as a validated decision.
+
+| Accession-level outcome | Count |
+| --- | ---: |
+| Relevant | 3 |
+| Not relevant | 1 |
+| Unsure | 2 |
+| No validated accession decision | 20 |
+| Exact agreement with the frozen reference | 4 of 26 |
+
+The three relevant calls were E-MTAB-2141, GSE102138 and GSE3112. GSE272898 was
+excluded as a mouse experiment. GSE128470 remained unsure because its supplied
+context did not explicitly establish biopsy collection; GSE48280 remained unsure
+because the review could not explicitly exclude hereditary IBM. The independent
+references consulted fuller repository descriptions and original-source evidence.
+These two disagreements identify evidence and decision-boundary differences;
+the agent-reviewed reference is not an expert adjudication.
+
+With `review_filter="not_relevant"`, the native result retained 25 accessions:
+all seven reference-positive targets and 18 reference-negative targets. This is
+conservative retention of unresolved cases, not 25 positive IBM classifications.
+There are 22 unresolved accession outcomes, including the two unsure decisions.
+The retained metadata has 6,437 sample rows, 3,461 distinct sample identifiers and
+2,976 identifiers shared across accessions. Neither harmonization nor a valid
+document schema can resolve these thematic-review limitations automatically.
+
 <a id="revision-transition"></a>
 ## Recorded runtime repair
 
@@ -240,6 +272,6 @@ inventory and timing are retained, and the second runtime transition is recorded
 before continuing collection. The original generated query is reused.
 
 Run evidence is local under the parent workspace's ignored
-`.dev/myositis-baseline-20261117/`. Pipeline review, harmonization results and final
-validation will be recorded here when execution completes; the collected
-reference baseline does not yet claim a completed atlas.
+`.dev/myositis-baseline-20261117/`. Harmonization results and final validation will
+be recorded here when execution completes; the reviewed baseline does not yet
+claim a completed atlas.
