@@ -75,6 +75,14 @@ def test_cached_store_refuses_download_and_missing_indexes():
             operation()
 
 
+def test_cached_index_preserves_the_database_path_return_contract(tmp_path):
+    store = object.__new__(pilot.cache_only_store_class())
+    store.local_index_status = lambda name: "ready"
+    store.sqlite_path = tmp_path / "ontologies.sqlite3"
+    store.source_fingerprint = lambda name: {"path": str(tmp_path / "source.json")}
+    assert store.index_framework("uberon") == tmp_path / "ontologies.sqlite3"
+
+
 def test_phase_resumes_metadata_before_review_and_retains_partial(monkeypatch, tmp_path):
     class Views:
         def discovery(self): return [{"datalink_id": "GSE1"}]
@@ -107,3 +115,43 @@ def test_missing_references_prevent_model_runtime_construction(monkeypatch, tmp_
     monkeypatch.setattr(pilot, "make_atlas", lambda *args: pytest.fail("must not create clients"))
     with pytest.raises(FileNotFoundError):
         pilot.run_phase(tmp_path, "complete")
+
+
+def test_parent_child_sample_overlap_is_not_counted_as_distinct_donors():
+    records = [{"datalink_id": name, "accession_metadata": [{"sample": [{"iid": value} for value in ids]}]}
+               for name, ids in [("GSE1", ["GSM1", "GSM2"]), ("GSE2", ["GSM1"])]]
+    result = pilot.sample_inventory(records)
+    assert result["sample_rows"] == 3
+    assert result["distinct_sample_identifiers"] == 2
+    assert result["identifiers_shared_between_accessions"] == 1
+
+
+def test_raw_model_output_cannot_override_a_validated_decision():
+    item = {"status": "available", "payload": {"review": {
+        "accession_assessments": [{"accession": "GSE1", "decision": "uncertain"}],
+        "raw_review": {"accession_assessments": [{"accession": "GSE1", "decision": "qualifies"}]}}}}
+    assert pilot.review_assessments([item]) == {"GSE1": ["unsure"]}
+
+
+def test_report_reproduces_saved_evidence_without_network(monkeypatch, tmp_path):
+    import socket
+    class Store:
+        def items(self, stage):
+            return [{"key": "geo:GSE1", "status": "available", "payload": {
+                "outcome": {"execution": "succeeded", "completeness": "partial", "diagnostics": []},
+                "provenance": {"accession": "GSE1"}, "packages": []}}] if stage == "metadata_conversion" else []
+    class Views:
+        store = Store()
+        def discovery(self): return [{"datalink_id": "GSE1"}]
+        def metadata(self): return self.discovery()
+        def review(self): return {"accessions": self.discovery()}
+        def resolved_queries(self): return ["frozen query"]
+        def publications(self): return []
+    monkeypatch.setattr(pilot, "views_for", lambda root: Views())
+    monkeypatch.setattr(socket, "create_connection", lambda *a, **k: pytest.fail("network forbidden"))
+    pilot.write_json(tmp_path / "configuration.json", {})
+    one = pilot.build_report(tmp_path)
+    two = pilot.build_report(tmp_path)
+    assert json.dumps(one, sort_keys=True) == json.dumps(two, sort_keys=True)
+    assert one["conversions"][0]["completeness"] == "partial"
+    assert one["completion"] is None

@@ -191,6 +191,26 @@ def cache_only_store_class():
 
 def make_store(root, models):
     from agentic_curator.llm.gemini_embeddings import GeminiEmbeddingProvider
+    class RecordedEmbeddings(GeminiEmbeddingProvider):
+        def embed_documents(self, texts):
+            raise RuntimeError("cache-only pilot forbids document embedding builds")
+
+        def embed_query(self, text):
+            start = time.monotonic()
+            record = {"model": self.model, "dimensions": self.dimensions,
+                      "query_sha256": hashlib.sha256(text.encode()).hexdigest()}
+            offset = len(self.last_request_traces)
+            try:
+                result = super().embed_query(text)
+                record["execution"] = "succeeded"
+                return result
+            except BaseException as error:
+                record.update(execution="failed", error_type=type(error).__name__)
+                raise
+            finally:
+                record.update(wall_seconds=time.monotonic() - start,
+                              request_traces=self.last_request_traces[offset:])
+                write_json(Path(root) / "embedding_calls" / f"{time.time_ns()}.json", record)
     cls = cache_only_store_class()
     frameworks = {}
     for item in read_json(Path(root) / "ontology_sources.json"):
@@ -199,7 +219,7 @@ def make_store(root, models):
                             "url": item["source_url"], "owl_path": item["json_path"],
                             "expected_sha256": item["source_sha256"]}
     store = cls(storage_dir=Path(root) / "ontostore", ontology_frameworks=frameworks,
-                embedding_provider=GeminiEmbeddingProvider(**models["embedding"]),
+                embedding_provider=RecordedEmbeddings(**models["embedding"]),
                 resource_profile="standard")
     store.protect_frameworks(tuple(frameworks))
     store.install_field_catalogue(store.DEFAULT_FIELDS)
@@ -370,9 +390,15 @@ def run_phase(root, phase):
                     harmonization_options=HARMONIZATION_OPTIONS,
                     harmonization_details_out=str(root / "harmonization_details.json"),
                     unsupported_accessions_out=str(root / "unsupported_accessions.json"))
-            else:
+            elif phase == "metadata":
                 atlas.resume(dev_out_dir=str(root / "runs"), run_id=trace_directory(root).name,
-                             stop_after="metadata" if phase == "metadata" else None)
+                             stop_after="metadata")
+            else:
+                with measured(root, "review"):
+                    atlas.resume(dev_out_dir=str(root / "runs"), run_id=trace_directory(root).name,
+                                 stop_after="review")
+                with measured(root, "harmonization-and-publication"):
+                    atlas.resume(dev_out_dir=str(root / "runs"), run_id=trace_directory(root).name)
     except BaseException as error:
         write_json(root / f"{phase}-failure.json", {"type": type(error).__name__, "message": str(error)})
         raise
@@ -406,6 +432,24 @@ def review_assessments(items):
             payload = item.get("payload") or {}
             visit((payload.get("review") or payload).get("accession_assessments", []))
     return {key: sorted(values) for key, values in sorted(labels.items())}
+
+
+def sample_inventory(records):
+    counts, all_ids, occurrences = {}, set(), Counter()
+    for record in records:
+        packages = record.get("accession_metadata") or []
+        if isinstance(packages, dict):
+            packages = [packages]
+        identifiers = [str(sample["iid"]) for package in packages
+                       for sample in package.get("sample", []) if sample.get("iid")]
+        accession = record.get("datalink_id")
+        counts[accession] = {"rows": len(identifiers), "distinct_identifiers": len(set(identifiers))}
+        all_ids.update(identifiers)
+        occurrences.update(set(identifiers))
+    return {"by_accession": counts, "sample_rows": sum(row["rows"] for row in counts.values()),
+            "distinct_sample_identifiers": len(all_ids),
+            "identifiers_shared_between_accessions": sum(n > 1 for n in occurrences.values()),
+            "unit": "repository sample identifier, not independently verified biological donor"}
 
 
 def build_report(root):
@@ -456,12 +500,14 @@ def build_report(root):
             "runtime": read_json(root / "configuration.json"), "resolved_queries": views.resolved_queries(),
             "publications": len(views.publications()), "discovery": target_inventory(views.discovery()),
             "metadata": target_inventory(views.metadata()), "retained": target_inventory(review["accessions"]),
+            "retained_samples": sample_inventory(review["accessions"]),
             "checkpoint_status_counts": counts, "review_comparisons": comparisons,
             "conversions": conversions,
             "review_agreement": {"agree": sum(row["agreement"] for row in comparisons),
                 "assessed": len(comparisons), "unresolved_or_conflicting": sum(len(row["observed"]) != 1 for row in comparisons)},
             "model_calls": len(calls), "model_calls_by_stage": dict(Counter(str(call.get("call_name")) for call in calls)),
             "reported_token_usage": dict(tokens),
+            "embedding_calls": [read_json(p) for p in sorted((root / "embedding_calls").glob("*.json"))],
             "observed_provider_request_events": providers,
             "conversion_summaries": [event for event in events if event["event_type"] == "conversion_finished"],
             "stage_events": [event for event in events if event["event_type"] in {"stage_finished", "stage_completed"}],
