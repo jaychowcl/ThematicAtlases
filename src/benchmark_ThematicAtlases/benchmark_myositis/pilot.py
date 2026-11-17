@@ -23,6 +23,7 @@ import subprocess
 import sys
 import time
 import uuid
+from urllib.parse import urlsplit
 
 THEME = """Human skeletal-muscle biopsy gene-expression datasets containing
 identifiable sporadic inclusion body myositis (IBM) samples. Include bulk RNA-seq,
@@ -343,11 +344,36 @@ def make_atlas(root, config):
     from agentic_curator import QueryGenerator, ThematicReviewer, OntologyHarmonizer
     from ThematicAtlases.bootstrap import AtlasRuntimeFactory
     from ThematicAtlases.harmonizer import AtlasHarmonizer
+    from ThematicAtlases.infrastructure import RequestPolicy
+    from ThematicAtlases.integrations.europe_pmc import EuropePMCWrapper
+    from ThematicAtlases.wrappers.pubmed_gds import PubMedGDSLinkGraphWrapper
+    class RecordedRequestPolicy(RequestPolicy):
+        def get(self, url, **kwargs):
+            started = time.monotonic()
+            before = (self.provider_attempts, self.retry_count, self.rate_wait_seconds)
+            result = {"host": urlsplit(url).hostname, "path": urlsplit(url).path}
+            try:
+                response = super().get(url, **kwargs)
+                result["status_code"] = response.status_code
+                return response
+            except BaseException as error:
+                result["error_type"] = type(error).__name__
+                raise
+            finally:
+                result.update(wall_seconds=time.monotonic() - started,
+                    provider_attempts=self.provider_attempts - before[0],
+                    retry_count=self.retry_count - before[1], rate_wait_seconds=self.rate_wait_seconds - before[2])
+                write_json(Path(root) / "http_calls" / f"{time.time_ns()}-{uuid.uuid4().hex}.json", result)
+    def epmc_factory():
+        return EuropePMCWrapper(request_policy=RecordedRequestPolicy(name="EuropePMC",
+            retry_statuses={403, 429, 500, 502, 503, 504}),
+            link_graph_provider=PubMedGDSLinkGraphWrapper(request_policy=RecordedRequestPolicy(name="PubMedGDS")))
     llm = make_llm(root, config["models"])
     def build_harmonizer():
         store, _ = make_store(root, config["models"])
         return OntologyHarmonizer(ontostore=store, llm=llm, egress_classification="public")
     factory = AtlasRuntimeFactory(resource_profile="standard", metadata_repositories=["geo", "arrayexpress"],
+        epmc_wrapper_factory=epmc_factory,
         reviewer_factory=lambda **kwargs: ThematicReviewer(llm=llm, egress_classification="public", **kwargs))
     return factory.build_atlas(
         metadata={"atlas_id": "sporadic-inclusion-body-myositis-reference", "title": "Human skeletal-muscle inclusion body myositis transcriptomics", "description": THEME},
@@ -508,6 +534,7 @@ def build_report(root):
             "model_calls": len(calls), "model_calls_by_stage": dict(Counter(str(call.get("call_name")) for call in calls)),
             "reported_token_usage": dict(tokens),
             "embedding_calls": [read_json(p) for p in sorted((root / "embedding_calls").glob("*.json"))],
+            "observed_ta_http_calls": [read_json(p) for p in sorted((root / "http_calls").glob("*.json"))],
             "observed_provider_request_events": providers,
             "conversion_summaries": [event for event in events if event["event_type"] == "conversion_finished"],
             "stage_events": [event for event in events if event["event_type"] in {"stage_finished", "stage_completed"}],
