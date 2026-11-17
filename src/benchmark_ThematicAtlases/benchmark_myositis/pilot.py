@@ -626,7 +626,8 @@ def build_report(root):
     cache_log = root / "ontology_cache_calls.jsonl"
     cache_calls = [json.loads(line) for line in cache_log.read_text().splitlines()] if cache_log.exists() else []
     detail_path = root / "harmonization_details.json"
-    return {"benchmark": "myositis-native-ta-reference-v1", "reference_type": references.get("reference_type"),
+    return {"benchmark": "myositis-native-ta-reference-v1", "report_source_sha256": digest(__file__),
+            "reference_type": references.get("reference_type"),
             "runtime": read_json(root / "configuration.json"), "resolved_queries": views.resolved_queries(),
             "publications": len(views.publications()), "discovery": target_inventory(discovery),
             "metadata": target_inventory(metadata), "retained": target_inventory(review["accessions"]),
@@ -643,7 +644,12 @@ def build_report(root):
             "checkpoint_status_counts": counts, "review_comparisons": comparisons,
             "conversions": conversions,
             "review_agreement": {"agree": sum(row["agreement"] for row in comparisons),
-                "assessed": len(comparisons), "unresolved_or_conflicting": sum(len(row["observed"]) != 1 for row in comparisons)},
+                "assessed": len(comparisons),
+                "uncertain": sum(row["observed"] == ["unsure"] for row in comparisons),
+                "missing": sum(not row["observed"] for row in comparisons),
+                "conflicting": sum(len(row["observed"]) > 1 for row in comparisons),
+                "unresolved_or_conflicting": sum(len(row["observed"]) != 1 or row["observed"] == ["unsure"]
+                                                 for row in comparisons)},
             "model_calls": len(calls), "model_calls_by_stage": dict(Counter(str(call.get("call_name")) for call in calls)),
             "generation_model_versions": sorted({call["raw_response"]["model_version"] for call in calls
                 if (call.get("raw_response") or {}).get("model_version")}),

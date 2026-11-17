@@ -233,6 +233,27 @@ def test_report_preserves_failed_conversion_identity_and_diagnostics(monkeypatch
     assert row["last_failure"] == failure
 
 
+def test_report_counts_uncertain_review_as_unresolved(monkeypatch, tmp_path):
+    class Store:
+        def items(self, stage):
+            return [{"status": "available", "payload": {"review": {"accession_assessments": [
+                {"accession": "GSE1", "decision": "uncertain"}]}}}] if stage == "thematic_review" else []
+    class Views:
+        store = Store()
+        def discovery(self): return [{"datalink_id": "GSE1"}]
+        def metadata(self, *, accessions=None): return accessions
+        def review(self, *, accessions=None): return {"accessions": accessions}
+        def resolved_queries(self): return []
+        def publications(self): return []
+    monkeypatch.setattr(pilot, "views_for", lambda root: Views())
+    pilot.write_json(tmp_path / "configuration.json", {})
+    pilot.write_json(tmp_path / "references.json", {"assessments": [{"accession": "GSE1", "label": "relevant"}]})
+    summary = pilot.build_report(tmp_path)["review_agreement"]
+    assert summary["agree"] == 0
+    assert summary["unresolved_or_conflicting"] == 1
+    assert summary["uncertain"] == 1
+
+
 def test_reconstruction_uses_checkpoints_without_final_atlas_or_network(monkeypatch, tmp_path):
     import socket
     class Views:

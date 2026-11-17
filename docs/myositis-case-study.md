@@ -93,7 +93,9 @@ provider clients. It reproduces discovery, conversion/review/harmonization
 checkpoint counts, reference agreement, unresolved/conflicting decisions,
 reported model tokens and observed provider events. It does not rerun the live
 search, metadata conversion or model inference. Failed model output is never
-reclassified as a biological negative. Stage wall/CPU measurements exclude
+reclassified as a biological negative. Uncertain, missing and conflicting labels
+are counted separately and together as unresolved; the report records its own
+implementation's source hash. Stage wall/CPU measurements exclude
 manual assessment pauses; process peak RSS is a high-water mark, not additive
 across phases. The outer `complete` measurement overlaps its inner review and
 harmonization measurements. Native resume can retry upstream stages, so phase
