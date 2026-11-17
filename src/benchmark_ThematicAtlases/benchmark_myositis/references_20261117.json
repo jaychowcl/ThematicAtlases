@@ -1,0 +1,359 @@
+{
+  "assessment_date": "2026-11-17",
+  "assessments": [
+    {
+      "accession": "E-MTAB-2141",
+      "evidence": [
+        {
+          "locator": "Results: tissue selection; Methods: exon-array data availability",
+          "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC3988933/"
+        }
+      ],
+      "label": "relevant",
+      "rationale": "The original paper identifies human muscle-biopsy exon arrays from six sporadic IBM cases, three polymyositis cases and four controls, and assigns these arrays to E-MTAB-2141."
+    },
+    {
+      "accession": "E-MTAB-530",
+      "evidence": [
+        {
+          "locator": "Saved publication_text MED:35383280, Data availability: identifies E-MTAB-530 as reused iCLIP",
+          "url": "https://pubmed.ncbi.nlm.nih.gov/35383280/"
+        }
+      ],
+      "label": "not_relevant",
+      "rationale": "The linked original-source data-availability statement identifies this as reused TDP-43 iCLIP data; it does not represent muscle-biopsy gene-expression profiling. Its appearance in an IBM-related paper does not establish an IBM cohort."
+    },
+    {
+      "accession": "GSE102138",
+      "evidence": [
+        {
+          "locator": "Overall design; samples GSM2728771-GSM2728774",
+          "url": "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE102138"
+        }
+      ],
+      "label": "relevant",
+      "rationale": "Human muscle-biopsy polyA RNA-seq includes four explicitly named IBM samples, four Jo-1 myositis samples and four controls. Protein-coding and long-noncoding RNA expression are both profiled."
+    },
+    {
+      "accession": "GSE115650",
+      "evidence": [
+        {
+          "locator": "Participant cohort and Data availability",
+          "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC7158378/"
+        },
+        {
+          "locator": "Series title and sample",
+          "url": "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSM3186694"
+        }
+      ],
+      "label": "not_relevant",
+      "rationale": "This source profiles FSHD muscle biopsies and controls; the originating longitudinal study identifies this accession as the initial visit. It does not identify IBM biopsy samples."
+    },
+    {
+      "accession": "GSE116622",
+      "evidence": [
+        {
+          "locator": "Summary and overall design",
+          "url": "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE116622"
+        }
+      ],
+      "label": "not_relevant",
+      "rationale": "The profiled tissues are postmortem ALS/FTD brains used for RNA-splicing comparisons, not skeletal-muscle biopsies from IBM patients."
+    },
+    {
+      "accession": "GSE124439",
+      "evidence": [
+        {
+          "locator": "SubSeries table identifies GSE124439 and its postmortem-cortex title",
+          "url": "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE137810"
+        }
+      ],
+      "label": "not_relevant",
+      "rationale": "The source is an ALS postmortem-cortex transcriptome study within the NYGC ALS series, not an IBM skeletal-muscle cohort."
+    },
+    {
+      "accession": "GSE128470",
+      "evidence": [
+        {
+          "locator": "Overall design and summary",
+          "url": "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE128470"
+        },
+        {
+          "locator": "Disease state: inclusion body myositis; tissue: muscle",
+          "url": "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSM3676269"
+        }
+      ],
+      "label": "relevant",
+      "rationale": "Human muscle-biopsy expression arrays explicitly include IBM, DM, NM, NS and PM groups plus normal muscle. An accession-specific IBM sample confirms identifiable cases."
+    },
+    {
+      "accession": "GSE137810",
+      "evidence": [
+        {
+          "locator": "Summary and complete SubSeries table",
+          "url": "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE137810"
+        }
+      ],
+      "label": "not_relevant",
+      "rationale": "This NYGC ALS super-series aggregates ALS/FTD central-nervous-system studies. Listed children describe brain/cortex or spinal cord, without identifiable IBM muscle biopsies."
+    },
+    {
+      "accession": "GSE140261",
+      "evidence": [
+        {
+          "locator": "Participant cohort and Data availability",
+          "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC7158378/"
+        }
+      ],
+      "label": "not_relevant",
+      "rationale": "The original longitudinal FSHD study assigns follow-up FSHD muscle biopsies and controls to this accession. It does not identify IBM samples."
+    },
+    {
+      "accession": "GSE143704",
+      "evidence": [
+        {
+          "locator": "Results: Collection and integration of a diverse human scRNA-seq dataset",
+          "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC7336639/"
+        }
+      ],
+      "label": "not_relevant",
+      "rationale": "The originating publication states that ten donors underwent reconstructive surgery and were otherwise healthy. This human-muscle scRNA-seq resource has no identifiable IBM cohort."
+    },
+    {
+      "accession": "GSE151756",
+      "evidence": [
+        {
+          "locator": "metadata_conversion geo:GSE151757 packages; series title/summary; sample GSM4589855",
+          "url": "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE151756"
+        }
+      ],
+      "label": "not_relevant",
+      "rationale": "This expanded sibling profiles miRNA only. Although the tissues include IBM muscle biopsies, the assay is excluded by the preregistered theme."
+    },
+    {
+      "accession": "GSE151757",
+      "evidence": [
+        {
+          "locator": "Overall design; sample GSM4589886 characteristics",
+          "url": "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE151757"
+        },
+        {
+          "locator": "Frozen metadata_conversion geo:GSE151757: 39 samples, including 24 IBM-labelled sample titles GSM4589886-GSM4589909; not a donor count",
+          "url": "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE151757"
+        }
+      ],
+      "label": "relevant",
+      "rationale": "Human IBM skeletal-muscle biopsy bulk RNA-seq is explicitly described. Sample GSM4589886 is annotated as inclusion body myositis and vastus lateralis muscle. Tibial muscular dystrophy and histologically normal comparators belong to the same dataset."
+    },
+    {
+      "accession": "GSE151758",
+      "evidence": [
+        {
+          "locator": "SubSeries links and samples in metadata_conversion geo:GSE151757",
+          "url": "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE151758"
+        }
+      ],
+      "label": "relevant",
+      "rationale": "This parent series contains the eligible IBM biopsy RNA-seq child GSE151757, together with a miRNA child. Eligibility is based on the explicit parent-child link and identifiable gene-expression samples; it is not an independent cohort and has overlapping sample identifiers."
+    },
+    {
+      "accession": "GSE153960",
+      "evidence": [
+        {
+          "locator": "Summary, title and parent-series relation",
+          "url": "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE153960"
+        }
+      ],
+      "label": "not_relevant",
+      "rationale": "This source investigates TDP-43 pathology in frontotemporal dementia using central-nervous-system tissues within the NYGC ALS resource. It is not an IBM skeletal-muscle biopsy study."
+    },
+    {
+      "accession": "GSE171714",
+      "evidence": [
+        {
+          "locator": "Organism and overall design",
+          "url": "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE171714"
+        }
+      ],
+      "label": "not_relevant",
+      "rationale": "RNA-seq experiments profile mouse C2C12 and NSC34 cell lines. IBM is discussed as motivation, but these profiled samples are neither human nor biopsies."
+    },
+    {
+      "accession": "GSE17503",
+      "evidence": [
+        {
+          "locator": "Methods: paravertebral biopsy donor selection",
+          "url": "https://bmcgenomics.biomedcentral.com/counter/pdf/10.1186/1471-2164-11-125"
+        },
+        {
+          "locator": "Sample labels B19/B22/B24/B25/B26, biopsy and culture pairs",
+          "url": "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE17503"
+        }
+      ],
+      "label": "not_relevant",
+      "rationale": "The original methods identify five girls aged 12-15 undergoing scoliosis surgery, without neuromuscular disease. The paired biopsy/cultured-myotube arrays contain no IBM cohort."
+    },
+    {
+      "accession": "GSE175861",
+      "evidence": [
+        {
+          "locator": "Summary, overall design and sample labels",
+          "url": "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE175861"
+        }
+      ],
+      "label": "not_relevant",
+      "rationale": "Muscle RNA-seq investigates intronic dystrophin mutations in Duchenne/Becker muscular dystrophy and an unaffected comparator. The reported groups do not include IBM."
+    },
+    {
+      "accession": "GSE184951",
+      "evidence": [
+        {
+          "locator": "Participant groups and Data availability linking GSE184951",
+          "url": "https://www.jci.org/articles/view/156125"
+        }
+      ],
+      "label": "not_relevant",
+      "rationale": "The original study profiles myotonic dystrophy type 1 participants undergoing aerobic exercise, with controls. This is a different disease cohort without identified IBM samples."
+    },
+    {
+      "accession": "GSE201255",
+      "evidence": [
+        {
+          "locator": "Overall design and sample groups",
+          "url": "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE201255"
+        }
+      ],
+      "label": "not_relevant",
+      "rationale": "Biopsy RNA-seq covers congenital and adult-onset myotonic dystrophy plus pediatric and adult controls; IBM is not one of the specified cohorts."
+    },
+    {
+      "accession": "GSE202745",
+      "evidence": [
+        {
+          "locator": "Overall design and sample groups",
+          "url": "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE202745"
+        }
+      ],
+      "label": "not_relevant",
+      "rationale": "The series profiles three thigh muscles in LGMD-R12 patients and age-matched male controls. No IBM group is identified."
+    },
+    {
+      "accession": "GSE272624",
+      "evidence": [
+        {
+          "locator": "Overall design: postmortem cortex; sample GSM8407295 is motor cortex, ALS",
+          "url": "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE272624"
+        },
+        {
+          "locator": "Complete SubSeries table",
+          "url": "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE137810"
+        }
+      ],
+      "label": "not_relevant",
+      "rationale": "This ALS molecular-subtype RNA-seq study profiles postmortem human cortex. The series design and ALS/control sample annotations exclude IBM skeletal-muscle biopsies."
+    },
+    {
+      "accession": "GSE272626",
+      "evidence": [
+        {
+          "locator": "Source name: lumbar spinal cord; disease state: ALS; Series table: GSE272626",
+          "url": "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSM8407778"
+        },
+        {
+          "locator": "Complete SubSeries table",
+          "url": "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE137810"
+        }
+      ],
+      "label": "not_relevant",
+      "rationale": "This ALS molecular-subtype RNA-seq study profiles postmortem spinal cord. The parent-series table and accession-linked lumbar/cervical spinal-cord samples identify CNS tissue rather than IBM skeletal-muscle biopsies."
+    },
+    {
+      "accession": "GSE272898",
+      "evidence": [
+        {
+          "locator": "Single-cell RNA-sequencing methods; Cell types activated in mouse muscle; Data availability. Saved publication_text MED:39279150.",
+          "url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC11782111/"
+        },
+        {
+          "locator": "Frozen metadata_conversion geo:GSE272898: series design and all 23 samples are Mus musculus",
+          "url": "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE272898"
+        }
+      ],
+      "label": "not_relevant",
+      "rationale": "The original article explicitly assigns single-cell sequencing to mouse muscle following R848 stimulation and links the single-cell data to this accession. Human patient material discussed elsewhere in the paper does not make these profiled mouse cells eligible."
+    },
+    {
+      "accession": "GSE308462",
+      "evidence": [
+        {
+          "locator": "Source: Cortex_Frontal_BA46; genotype: ALS; Series table: GSE308462",
+          "url": "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSM9246184"
+        },
+        {
+          "locator": "Complete SubSeries table",
+          "url": "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE137810"
+        }
+      ],
+      "label": "not_relevant",
+      "rationale": "This ALS molecular-subtype study profiles postmortem human cortex. Its linked sample has frontal-cortex tissue and ALS genotype; the series title and parent table identify the CNS study rather than IBM skeletal-muscle biopsies."
+    },
+    {
+      "accession": "GSE3112",
+      "evidence": [
+        {
+          "locator": "Summary and sample names GSM69481-GSM69520",
+          "url": "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=gse3112"
+        }
+      ],
+      "label": "relevant",
+      "rationale": "Human muscle-biopsy expression microarrays include explicitly identified IBM samples, polymyositis samples and normal comparators."
+    },
+    {
+      "accession": "GSE48280",
+      "evidence": [
+        {
+          "locator": "Overall design; IBM samples GSM1174174-GSM1174177",
+          "url": "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE48280"
+        }
+      ],
+      "label": "relevant",
+      "rationale": "Expression arrays profile laser-microdissected myofibers from human muscle biopsies, including four identified IBM samples, dermatomyositis/polymyositis and healthy comparators. Biopsy-derived selected fibers meet the tissue criterion."
+    }
+  ],
+  "blinding": "Prepared from primary repository descriptions, publication text and sample annotations before new pipeline thematic-review decisions exist. Historical pilot results were known during setup, so this is not fully blinded to historical system behavior.",
+  "discovery_only_assessments": [
+    {
+      "accession": "E-GEOD-3112",
+      "evidence": [
+        {
+          "locator": "Frozen discovery-evidence.json: Europe PMC datalink and originating publication",
+          "url": "http://www.ebi.ac.uk/arrayexpress/experiments/E-GEOD-3112"
+        },
+        {
+          "locator": "Summary and IBM-labelled samples",
+          "url": "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=gse3112"
+        }
+      ],
+      "label": "relevant",
+      "rationale": "This ArrayExpress GEO mirror maps to GSE3112 under TA repository alias rules and is linked by Europe PMC to the same originating plasma-cell muscle-biopsy publication. Its eligibility follows the explicitly identified IBM biopsy microarrays in GSE3112; it is not an independent cohort."
+    }
+  ],
+  "frozen_at": "2026-11-17T20:05:23.980830+00:00",
+  "frozen_evidence": {
+    "discovery-evidence.json": {
+      "sha256": "0c199a93c63d9325019d7a215684ad16d3fa7c9c868d0a860e260af5a4d81ba8"
+    },
+    "discovery-inventory.json": {
+      "sha256": "7d7939be4b89d2dfc771a95c26a4e98c384d50ec7310412b6a8c47dbe61d5c9d"
+    },
+    "metadata-evidence.json": {
+      "sha256": "43b92f1de3f3db7cfa0339b602be293cc9bdc9dc250f7fa3f3e24180bcbcf5f9"
+    },
+    "metadata-inventory.json": {
+      "sha256": "48ef8c0100cf9d6eb6f66c8957f9acf595a8f364bbef987a4a0e16a4c03a6d35"
+    }
+  },
+  "pre_review_checkpoint_count": 0,
+  "reference_type": "agent-reviewed, not expert gold standard",
+  "status": "frozen before pipeline thematic review"
+}
