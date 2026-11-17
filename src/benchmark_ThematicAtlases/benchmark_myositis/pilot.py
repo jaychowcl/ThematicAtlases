@@ -579,7 +579,9 @@ def build_report(root):
     root = Path(root)
     views = views_for(root)
     items = {stage: views.store.items(stage) for stage in ("search_pages", "datalinks", "publication_text", "metadata_conversion", "thematic_review", "harmonization")}
-    review = views.review()
+    discovery = views.discovery()
+    metadata = views.metadata(accessions=discovery)
+    review = views.review(accessions=metadata)
     predicted = review_assessments(items["thematic_review"])
     references = read_json(root / "references.json") if (root / "references.json").exists() else {"assessments": []}
     comparisons = [{"accession": row["accession"], "reference": row["label"],
@@ -625,13 +627,13 @@ def build_report(root):
     detail_path = root / "harmonization_details.json"
     return {"benchmark": "myositis-native-ta-reference-v1", "reference_type": references.get("reference_type"),
             "runtime": read_json(root / "configuration.json"), "resolved_queries": views.resolved_queries(),
-            "publications": len(views.publications()), "discovery": target_inventory(views.discovery()),
-            "metadata": target_inventory(views.metadata()), "retained": target_inventory(review["accessions"]),
+            "publications": len(views.publications()), "discovery": target_inventory(discovery),
+            "metadata": target_inventory(metadata), "retained": target_inventory(review["accessions"]),
             "retained_samples": sample_inventory(review["accessions"]),
-            "metadata_relationships": relationship_inventory(views.metadata()),
-            "discovery_relationships": relationship_inventory(views.discovery()),
-            "repository_coverage": {"discovery": repository_coverage(views.discovery()),
-                "metadata": repository_coverage(views.metadata()),
+            "metadata_relationships": relationship_inventory(metadata),
+            "discovery_relationships": relationship_inventory(discovery),
+            "repository_coverage": {"discovery": repository_coverage(discovery),
+                "metadata": repository_coverage(metadata),
                 "retained": repository_coverage(review["accessions"])},
             "harmonization_outcomes": harmonization_outcomes(read_json(detail_path)) if detail_path.exists() else [],
             "final_atlas_summary": final.get("summary") if final else None,

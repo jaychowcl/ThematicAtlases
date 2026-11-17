@@ -193,8 +193,8 @@ def test_report_reproduces_saved_evidence_without_network(monkeypatch, tmp_path)
     class Views:
         store = Store()
         def discovery(self): return [{"datalink_id": "GSE1"}]
-        def metadata(self): return self.discovery()
-        def review(self): return {"accessions": self.discovery()}
+        def metadata(self, *, accessions=None): return accessions
+        def review(self, *, accessions=None): return {"accessions": accessions}
         def resolved_queries(self): return ["frozen query"]
         def publications(self): return []
     monkeypatch.setattr(pilot, "views_for", lambda root: Views())
