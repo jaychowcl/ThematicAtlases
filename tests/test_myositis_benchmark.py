@@ -161,8 +161,13 @@ def test_harmonization_outcomes_preserve_failure_and_pending_review():
     rows = pilot.harmonization_outcomes([
         {"datalink_id": "GSE2", "run_status": "error", "error": {"code": "failed"}},
         {"datalink_id": "GSE1", "run_status": "completed", "review_required": True,
-         "harmonization_targets": ["tissue"], "pending_review": [{"field": "tissue"}]}])
-    assert rows[0]["pending_review_count"] == rows[0]["target_count"] == 1
+         "harmonization_targets": [{"ontology_match": True}, {"ontology_match": False}, {},
+                                   {"ontology_match": False, "harmonization_status": "skipped"}],
+         "pending_review": [{"field": "tissue"}]}])
+    assert rows[0]["pending_review_count"] == 1
+    assert rows[0]["target_count"] == 4
+    assert rows[0]["matched_target_count"] == rows[0]["unmatched_target_count"] == rows[0]["unscored_target_count"] == 1
+    assert rows[0]["skipped_target_count"] == 1
     assert rows[0]["review_required"] is True
     assert rows[1]["error"] == {"code": "failed"}
 

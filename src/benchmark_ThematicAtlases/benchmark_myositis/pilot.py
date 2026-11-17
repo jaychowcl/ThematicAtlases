@@ -571,7 +571,15 @@ def harmonization_outcomes(details):
              "status": item.get("status"), "error": item.get("error"),
              "review_required": item.get("review_required"),
              "pending_review_count": len(item.get("pending_review") or []),
-             "target_count": len(item.get("harmonization_targets") or [])}
+             "target_count": len(item.get("harmonization_targets") or []),
+             "matched_target_count": sum(target.get("ontology_match") is True
+                 for target in item.get("harmonization_targets") or []),
+             "skipped_target_count": sum(target.get("harmonization_status") == "skipped"
+                 for target in item.get("harmonization_targets") or []),
+             "unmatched_target_count": sum(target.get("ontology_match") is False and target.get("harmonization_status") != "skipped"
+                 for target in item.get("harmonization_targets") or []),
+             "unscored_target_count": sum(not isinstance(target.get("ontology_match"), bool) and target.get("harmonization_status") != "skipped"
+                 for target in item.get("harmonization_targets") or [])}
             for item in sorted(details, key=lambda item: item["datalink_id"])]
 
 

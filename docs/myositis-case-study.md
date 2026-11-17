@@ -113,7 +113,9 @@ and preceding manual preflight work.
 The report also exposes repository/provider coverage, retained sample identifiers,
 mirrors, parent/subseries links, MSC preparation-cache hits, and per-accession
 harmonization status with pending-review counts. A completed harmonization call
-does not imply that every annotation is resolved.
+does not imply that every annotation is resolved. Matched, skipped, unmatched and
+unscored targets are counted separately. The native publication status can require review
+for unmatched annotations even when the separate pending-review queue is empty.
 Conversions that never produced usable metadata retain their source identity,
 failed execution and diagnostics from the saved `last_failure` outcome. When a
 retry fails after usable output exists, that output and the latest failure remain
