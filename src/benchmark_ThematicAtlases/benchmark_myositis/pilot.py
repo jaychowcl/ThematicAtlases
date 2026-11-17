@@ -606,7 +606,13 @@ def build_report(root):
             "review_agreement": {"agree": sum(row["agreement"] for row in comparisons),
                 "assessed": len(comparisons), "unresolved_or_conflicting": sum(len(row["observed"]) != 1 for row in comparisons)},
             "model_calls": len(calls), "model_calls_by_stage": dict(Counter(str(call.get("call_name")) for call in calls)),
+            "generation_model_versions": sorted({call["raw_response"]["model_version"] for call in calls
+                if (call.get("raw_response") or {}).get("model_version")}),
+            "generation_request_attempts": sum((call.get("request_trace") or {}).get("attempts", 0) for call in calls),
+            "generation_calls_without_attempt_counts": sum("attempts" not in (call.get("request_trace") or {}) for call in calls),
+            "generation_calls_with_reported_token_usage": sum(bool((call.get("raw_response") or {}).get("usage_metadata")) for call in calls),
             "reported_token_usage": dict(tokens),
+            "embedding_token_usage": None,
             "embedding_calls": [read_json(p) for p in sorted((root / "embedding_calls").glob("*.json"))],
             "observed_ta_http_calls": [read_json(p) for p in sorted((root / "http_calls").glob("*.json"))],
             "observed_provider_request_events": providers,
@@ -620,6 +626,7 @@ def build_report(root):
                 "Accession counts are not independent cohorts; sample identifiers are not unique donors.",
                 "Warm ontology indexes, fresh run checkpoints; live timings are one observational baseline.",
                 "Initial discovery HTTP attempts were not instrumented; continuation calls and MSC metrics are observed separately.",
+                "The embedding adapter exposes request traces but not provider token usage; missing usage is null, not zero.",
                 "Resume phase timing includes any retried upstream stages; outer complete timing overlaps its review and harmonization timings.",
                 "Query negatives and HAS_DATA:y constrain recall; this is not an exhaustive disease catalogue.",
                 "Offline reconstruction does not repeat live retrieval or model inference."]}
