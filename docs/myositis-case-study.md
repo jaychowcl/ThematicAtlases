@@ -17,6 +17,11 @@ Reference assessments are agent-reviewed and source-cited, not expert gold
 standards. Dataset accessions, independent cohorts, sample identifiers and donors
 are different counting units.
 
+The new pipeline decisions are unseen when the references are prepared and
+sealed. Historical pilot behavior was known during setup, so this is not a fully
+blinded assessment of historical system behavior. Agreement measures performance
+on the discovered candidates; the search does not establish disease-wide recall.
+
 <a id="workflow"></a>
 ## Workflow and interfaces
 
@@ -68,6 +73,13 @@ and benchmark report. Python/package/source drift prevents continuation;
 documentation-only or benchmark-only commits are recorded without invalidating
 unchanged production source hashes.
 
+The initial invocations recorded Python and the three editable package identities
+and source hashes. The complete installed dependency inventory was added during
+metadata collection, before thematic review; it is not described as a retroactive
+pre-discovery snapshot. The harness now captures distribution versions and
+dependency declarations on each live invocation and checks them on continuation.
+No packages were installed or upgraded for this pilot.
+
 `report` reads `CheckpointViews` and saved evidence without constructing model or
 provider clients. It reproduces discovery, conversion/review/harmonization
 checkpoint counts, reference agreement, unresolved/conflicting decisions,
@@ -82,6 +94,19 @@ Cache preparation is reported separately. Initial discovery HTTP attempts were
 not instrumented; continuation HTTP counters and MSC conversion metrics have
 separate coverage. OntoStore response-cache hits are instrumented; other internal
 in-memory caches are not counted.
+
+The report also exposes repository/provider coverage, retained sample identifiers,
+mirrors, parent/subseries links, MSC preparation-cache hits, and per-accession
+harmonization status with pending-review counts. A completed harmonization call
+does not imply that every annotation is resolved.
+
+The accession gate bounds thematic-review size, not collection cost. The live run
+found an ALS parent with 2,906 sample records and six children. Standard MSC study
+expansion revisited that family for separately discovered input accessions.
+Evidence caching avoids repeated lookups within one conversion but does not
+remove this cross-conversion work. The benchmark preserves these calls and their
+timings; a future collection-efficiency comparison would need its own controlled
+run and fidelity checks.
 
 `reconstruct` uses `CheckpointViews.harmonization` and the public
 `AtlasDocumentService.assemble` boundary to rebuild dataset and publication
