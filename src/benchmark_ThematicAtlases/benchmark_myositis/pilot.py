@@ -478,12 +478,18 @@ def run_phase(root, phase):
 
 
 def reconstruct_atlas(root):
-    """Rebuild dataset/publication contents from checkpoints and frozen run identity."""
+    """Replay publication from frozen live inputs, checkpoints, and run identity."""
     from ThematicAtlases.publication.documents import AtlasDocumentService
     from ThematicAtlases.domain import RunStatus
     envelope = read_json(Path(root) / "completion-envelope.json")
     run = envelope["run"]
-    records, details = views_for(root).harmonization()
+    views = views_for(root)
+    # Native resumed publication assembles its live result with details from the
+    # default checkpoint projection. Replaying that same boundary requires both:
+    # metadata re-projection can differ from the frozen live harmonization input.
+    _, details = views.harmonization()
+    frozen_input = read_json(trace_directory(root) / "02_reviewed_datasets.json")
+    records, _ = views.harmonization(datasets=frozen_input)
     config = run["config"]
     return AtlasDocumentService().assemble(records, atlas_metadata=envelope["atlas"],
         run_id=run["run_id"], created_at=run["created_at"], theme=envelope["atlas"]["theme"],
@@ -583,6 +589,15 @@ def harmonization_outcomes(details):
             for item in sorted(details, key=lambda item: item["datalink_id"])]
 
 
+def published_target_inventory(atlas, details):
+    """Expose publication projection loss without replacing saved native output."""
+    by_accession = {item["datalink_id"]: item for item in details}
+    return [{"accession": item["dataset_id"],
+             "native_target_count": len((item.get("harmonization") or {}).get("targets") or []),
+             "detail_target_count": len(by_accession.get(item["dataset_id"], {}).get("harmonization_targets") or [])}
+            for item in sorted((atlas or {}).get("datasets", []), key=lambda item: item["dataset_id"])]
+
+
 def build_report(root):
     root = Path(root)
     views = views_for(root)
@@ -631,21 +646,32 @@ def build_report(root):
         total["retries"] += max(0, attempts - 1)
         total["duration_seconds"] += float(event.get("duration_seconds") or 0)
     final = read_json(root / "atlas.json") if (root / "completion.json").exists() else None
+    frozen_review_input = None
+    if final is not None:
+        frozen_path = trace_directory(root) / "02_reviewed_datasets.json"
+        frozen_records = read_json(frozen_path)["accessions"]
+        frozen_review_input = {"sha256": digest(frozen_path),
+            "targets": target_inventory(frozen_records),
+            "samples": sample_inventory(frozen_records),
+            "metadata_status_counts": dict(Counter(row.get("metadata_status") for row in frozen_records))}
     cache_log = root / "ontology_cache_calls.jsonl"
     cache_calls = [json.loads(line) for line in cache_log.read_text().splitlines()] if cache_log.exists() else []
     detail_path = root / "harmonization_details.json"
+    details = read_json(detail_path) if detail_path.exists() else []
     return {"benchmark": "myositis-native-ta-reference-v1", "report_source_sha256": digest(__file__),
             "reference_type": references.get("reference_type"),
             "runtime": read_json(root / "configuration.json"), "resolved_queries": views.resolved_queries(),
             "publications": len(views.publications()), "discovery": target_inventory(discovery),
             "metadata": target_inventory(metadata), "retained": target_inventory(review["accessions"]),
             "retained_samples": sample_inventory(review["accessions"]),
+            "frozen_live_review_input": frozen_review_input,
             "metadata_relationships": relationship_inventory(metadata),
             "discovery_relationships": relationship_inventory(discovery),
             "repository_coverage": {"discovery": repository_coverage(discovery),
                 "metadata": repository_coverage(metadata),
                 "retained": repository_coverage(review["accessions"])},
-            "harmonization_outcomes": harmonization_outcomes(read_json(detail_path)) if detail_path.exists() else [],
+            "harmonization_outcomes": harmonization_outcomes(details),
+            "published_harmonization_target_inventory": published_target_inventory(final, details),
             "final_atlas_summary": final.get("summary") if final else None,
             "final_dataset_statuses": {item["dataset_id"]: item["status"] for item in final["datasets"]} if final else None,
             "invocations": [read_json(p) for p in sorted((root / "invocations").glob("*.json"))],

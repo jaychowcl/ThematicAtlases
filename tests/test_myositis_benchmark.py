@@ -262,10 +262,12 @@ def test_report_counts_uncertain_review_as_unresolved(monkeypatch, tmp_path):
 def test_reconstruction_uses_checkpoints_without_final_atlas_or_network(monkeypatch, tmp_path):
     import socket
     class Views:
-        def harmonization(self):
+        def harmonization(self, *, datasets=None):
             return {"accessions": [{"datalink_id": "GSE1", "metadata_repository": "geo",
                                     "metadata_status": "unavailable"}], "publication_texts": {}}, []
     monkeypatch.setattr(pilot, "views_for", lambda root: Views())
+    monkeypatch.setattr(pilot, "trace_directory", lambda root: tmp_path / "trace")
+    pilot.write_json(tmp_path / "trace/02_reviewed_datasets.json", {"accessions": [], "publication_texts": {}})
     monkeypatch.setattr(socket, "create_connection", lambda *a, **k: pytest.fail("network forbidden"))
     pilot.write_json(tmp_path / "completion-envelope.json", {
         "atlas": {"atlas_id": "pilot", "title": "Pilot", "theme": "myositis"},
@@ -275,3 +277,37 @@ def test_reconstruction_uses_checkpoints_without_final_atlas_or_network(monkeypa
     assert result["datasets"][0]["dataset_id"] == "GSE1"
     assert result == pilot.reconstruct_atlas(tmp_path)
     assert not (tmp_path / "atlas.json").exists()
+
+
+def test_reconstruction_preserves_frozen_live_input_when_metadata_projection_differs(monkeypatch, tmp_path):
+    from test_metadata_conversion import package
+    frozen = {"accessions": [{"datalink_id": "GSE1", "metadata_repository": "geo",
+        "metadata_status": "available", "accession_metadata": package("GSE1")}],
+        "publication_texts": {}}
+    frozen["accessions"][0]["accession_metadata"]["series"]["title"] = "Frozen live input"
+    projected = deepcopy(frozen)
+    projected["accessions"][0]["metadata_status"] = "partial"
+    projected["accessions"][0]["accession_metadata"]["series"]["title"] = "Reprojected input"
+    class Views:
+        def harmonization(self, *, datasets=None):
+            return deepcopy(projected if datasets is None else datasets), []
+    monkeypatch.setattr(pilot, "views_for", lambda root: Views())
+    monkeypatch.setattr(pilot, "trace_directory", lambda root: tmp_path / "trace")
+    pilot.write_json(tmp_path / "trace/02_reviewed_datasets.json", frozen)
+    pilot.write_json(tmp_path / "completion-envelope.json", {
+        "atlas": {"atlas_id": "pilot", "title": "Pilot", "theme": "myositis"},
+        "run": {"run_id": "run-1", "created_at": "2026-11-17T00:00:00Z", "status": "partial",
+                "config": {"queries": ["frozen"], "metadata_repositories": ["geo"], "options": {}}}})
+    dataset = pilot.reconstruct_atlas(tmp_path)["datasets"][0]
+    assert dataset["metadata"]["series"]["title"] == "Frozen live input"
+    assert dataset["diagnostics"] == []
+
+
+def test_published_target_inventory_keeps_native_and_detailed_counts_distinct():
+    atlas = {"datasets": [{"dataset_id": "GSE1", "harmonization": {"targets": []}},
+                          {"dataset_id": "GSE2", "harmonization": None}]}
+    details = [{"datalink_id": "GSE1", "harmonization_targets": [{"field_path": "x"}, {"field_path": "y"}]}]
+    assert pilot.published_target_inventory(atlas, details) == [
+        {"accession": "GSE1", "native_target_count": 0, "detail_target_count": 2},
+        {"accession": "GSE2", "native_target_count": 0, "detail_target_count": 0},
+    ]
