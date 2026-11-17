@@ -129,6 +129,16 @@ def require_references(references, inventory):
             raise ValueError("reference requires evidence and rationale")
 
 
+def require_review_ready(root):
+    root = Path(root)
+    inventory = target_inventory(views_for(root).metadata())
+    require_small(inventory)
+    require_references(read_json(root / "references.json"), inventory)
+    expected = {"sha256": digest(root / "references.json"), "accessions": inventory["accessions"]}
+    if read_json(root / "reference_seal.json") != expected:
+        raise ValueError("sealed references changed")
+
+
 def require_quiescent_snapshot(source):
     # SQLite may retain a zero-byte WAL after a read-only connection. Only a
     # nonempty WAL can contain frames absent from the copied main database.
@@ -372,9 +382,14 @@ def make_atlas(root, config):
     def build_harmonizer():
         store, _ = make_store(root, config["models"])
         return OntologyHarmonizer(ontostore=store, llm=llm, egress_classification="public")
+    def build_reviewer(**kwargs):
+        # Native resume can retry upstream metadata. Recheck at the public
+        # reviewer factory boundary, before criteria or review model calls.
+        require_review_ready(root)
+        return ThematicReviewer(llm=llm, egress_classification="public", **kwargs)
     factory = AtlasRuntimeFactory(resource_profile="standard", metadata_repositories=["geo", "arrayexpress"],
         epmc_wrapper_factory=epmc_factory,
-        reviewer_factory=lambda **kwargs: ThematicReviewer(llm=llm, egress_classification="public", **kwargs))
+        reviewer_factory=build_reviewer)
     return factory.build_atlas(
         metadata={"atlas_id": "sporadic-inclusion-body-myositis-reference", "title": "Human skeletal-muscle inclusion body myositis transcriptomics", "description": THEME},
         query_generator=QueryGenerator(llm=llm, egress_classification="public"),

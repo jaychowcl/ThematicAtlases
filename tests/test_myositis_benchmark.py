@@ -117,6 +117,20 @@ def test_missing_references_prevent_model_runtime_construction(monkeypatch, tmp_
         pilot.run_phase(tmp_path, "complete")
 
 
+def test_resume_expansion_cannot_cross_sealed_review_gate(monkeypatch, tmp_path):
+    class Views:
+        def metadata(self): return [{"datalink_id": f"GSE{i}"} for i in range(50)]
+    monkeypatch.setattr(pilot, "views_for", lambda root: Views())
+    with pytest.raises(ValueError, match="50 review targets"):
+        pilot.require_review_ready(tmp_path)
+    Views.metadata = lambda self: [{"datalink_id": "GSE2"}]
+    pilot.write_json(tmp_path / "references.json", {
+        "reference_type": "agent-reviewed, not expert gold standard", "assessments": [
+            {"accession": "GSE1", "label": "unsure", "rationale": "unknown", "evidence": ["source"]}]})
+    with pytest.raises(ValueError, match="each candidate exactly once"):
+        pilot.require_review_ready(tmp_path)
+
+
 def test_parent_child_sample_overlap_is_not_counted_as_distinct_donors():
     records = [{"datalink_id": name, "accession_metadata": [{"sample": [{"iid": value} for value in ids]}]}
                for name, ids in [("GSE1", ["GSM1", "GSM2"]), ("GSE2", ["GSM1"])]]
