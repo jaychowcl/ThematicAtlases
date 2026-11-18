@@ -308,6 +308,32 @@ def test_conversion_retries_use_source_and_invocation_identity():
     assert result['by_source']['E-GEOD-1'] == {'invocations':1, 'logical_retries':0}
 
 
+def test_report_marks_workload_pause_and_unstarted_evaluation(monkeypatch, tmp_path):
+    class Store:
+        def items(self, stage): return []
+    class Views:
+        store = Store()
+        def discovery(self): return [{'datalink_id':'GSE1'}]
+        def metadata(self, *, accessions=None): return accessions
+        def review(self, *, accessions=None): return {'accessions':accessions}
+        def resolved_queries(self): return ['frozen query']
+        def publications(self): return []
+    monkeypatch.setattr(pilot, 'views_for', lambda root: Views())
+    pilot.write_json(tmp_path/'configuration.json', {})
+    pause = {'phase':'complete', 'reason':'sample ceiling', 'inventory_preserved':True}
+    pilot.write_json(tmp_path/'paused.json', pause)
+    report = pilot.build_report(tmp_path)
+    assert report['execution_state'] == 'paused'
+    assert report['pause'] == pause
+    assert report['evaluation_coverage'] == {
+        'review_checkpoint_count':0, 'harmonization_checkpoint_count':0,
+        'published':False, 'retained_scope':'Unreviewed candidates; no review checkpoint exists.'}
+    assert report['candidate_samples']['sample_rows'] == 0
+    assert report['unresolved_items'] == [{'kind':'workload_pause', 'phase':'complete',
+        'reason':'sample ceiling', 'evidence':'paused.json',
+        'action':'Refine the query or obtain an explicit workload-limit change before continuing.'}]
+
+
 @pytest.mark.parametrize('outcome', ['completed', 'paused', 'failed', 'interrupted'])
 def test_phase_console_reports_bounded_lifecycle_without_exception_details(monkeypatch, tmp_path, caplog, outcome):
     import logging

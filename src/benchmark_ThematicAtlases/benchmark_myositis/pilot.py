@@ -805,9 +805,22 @@ def build_report(root):
     text_coverage = publication_text_coverage(items['publication_text'])
     known_eligible = {r['accession'] for r in references['assessments'] if r['label']=='relevant'}
     discovered = set(target_inventory(discovery)['accessions'])
+    pause = read_json(root/'paused.json') if (root/'paused.json').exists() else None
+    unresolved = unresolved_items(final, details)
+    if pause is not None:
+        unresolved.append({'kind':'workload_pause', 'phase':pause.get('phase'),
+            'reason':pause.get('reason'), 'evidence':'paused.json',
+            'action':'Refine the query or obtain an explicit workload-limit change before continuing.'})
     return {"benchmark": "myositis-native-ta-reference-v2",
+            "execution_state": 'completed' if final is not None else 'paused' if pause is not None else 'incomplete',
+            "pause": pause,
+            "evaluation_coverage": {'review_checkpoint_count':len(items['thematic_review']),
+                'harmonization_checkpoint_count':len(items['harmonization']), 'published':final is not None,
+                'retained_scope':'Current review projection; unresolved candidates remain retained.' if items['thematic_review']
+                    else 'Unreviewed candidates; no review checkpoint exists.'},
+            "candidate_samples": sample_inventory(metadata),
             "model_statistics": model_statistics(calls, events),
-            "unresolved_items": unresolved_items(final, details),
+            "unresolved_items": unresolved,
             "cost_estimate": cost_estimate(calls, embeddings),
             "timing": elapsed_statistics(measurements),
             "publication_text_coverage": text_coverage,

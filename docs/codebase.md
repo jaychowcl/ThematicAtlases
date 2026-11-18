@@ -3007,5 +3007,9 @@ invent retry counts. These counters do not create or change retries.
 Review agreement compares a decisive reference label with one decisive validated
 pipeline decision. Missing, uncertain, conflicting or reference-ambiguous pairs
 have `agreement: null`; the aggregate rate is null when no pair is comparable.
+The offline report records workload pauses, candidate sample volume and saved
+review/harmonization checkpoint coverage. Without a review checkpoint, retained
+records are labelled unreviewed candidates; a paused run includes an unresolved
+workload item and never implies a published atlas or evaluated review quality.
 Coverage and unresolved counts remain separate. The historical report field
 `assessed` counts reference assessments, not completed pipeline reviews.
