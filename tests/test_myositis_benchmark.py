@@ -287,6 +287,47 @@ def test_report_reproduces_saved_evidence_without_network(monkeypatch, tmp_path)
     assert json.dumps(one, sort_keys=True) == json.dumps(two, sort_keys=True)
     assert one["conversions"][0]["completeness"] == "partial"
     assert one["completion"] is None
+    assert one['conversion_invocations']['observed_invocations'] == 0
+
+
+def test_conversion_retries_use_source_and_invocation_identity():
+    from benchmark_ThematicAtlases.benchmark_myositis.metrics import conversion_invocation_statistics
+    def event(source, run):
+        return {'event_type':'conversion_finished', 'run_id':run, 'attributes':{'source':source}}
+    records = [event('GSE1', 'a'), event('GSE1', 'b'), event('GSE1', 'b'),
+               event('E-GEOD-1', 'c'), event(None, 'd'),
+               {'event_type':'provider_request', 'run_id':'e', 'attributes':{'attempts':5}}]
+    result = conversion_invocation_statistics(records)
+    assert result['observed_invocations'] == 3
+    assert result['observed_logical_retries'] == 1
+    assert result['duplicate_terminal_events'] == 1
+    assert result['unidentified_terminal_events'] == 1
+    assert result['by_source']['GSE1'] == {'invocations':2, 'logical_retries':1}
+    assert result['by_source']['E-GEOD-1'] == {'invocations':1, 'logical_retries':0}
+
+
+@pytest.mark.parametrize('outcome', ['completed', 'paused', 'failed', 'interrupted'])
+def test_phase_console_reports_bounded_lifecycle_without_exception_details(monkeypatch, tmp_path, caplog, outcome):
+    import logging
+    errors = {'paused':pilot.WorkloadPause('private pause detail'),
+              'failed':RuntimeError('private failure detail'),
+              'interrupted':KeyboardInterrupt('private interrupt detail')}
+    def phase(root, name):
+        if outcome in errors:
+            raise errors[outcome]
+        return 'result'
+    monkeypatch.setattr(pilot, '_run_phase', phase)
+    caplog.set_level(logging.INFO, logger=pilot.__name__)
+    if outcome in errors:
+        with pytest.raises(type(errors[outcome])):
+            pilot.run_phase(tmp_path, 'metadata')
+    else:
+        assert pilot.run_phase(tmp_path, 'metadata') == 'result'
+    messages = [r.getMessage() for r in caplog.records if r.name == pilot.__name__]
+    assert len(messages) == 2
+    assert 'phase=metadata state=started' in messages[0]
+    assert f'phase=metadata state={outcome}' in messages[1]
+    assert 'private' not in ' '.join(messages)
 
 
 def test_report_preserves_failed_conversion_identity_and_diagnostics(monkeypatch, tmp_path):

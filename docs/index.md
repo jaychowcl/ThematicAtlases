@@ -482,6 +482,6 @@ Use `--query <keyword>` when the id is unknown.
 
 - [MSC 9 metadata pipeline](codebase.md#msc9-metadata-pipeline): typed preparation/runtime options, canonical converter, independent expansion, partial outcomes, consumer migration and preserved checkpoints.
 
-- [Atlas 1.2 fidelity and independent outcomes](codebase.md#atlas12-reliability): metadata/review/harmonization status, legacy reads, assessments, occurrence projection, aliases, source observations and sample identity.
+- [Atlas 1.2 fidelity and independent outcomes](codebase.md#atlas12-reliability): metadata/review/harmonization status, legacy reads, assessments, occurrence projection, aliases, source observations, valid platform references and sample identity.
 
-- [Model diagnostic attribution](codebase.md#model-diagnostic-attribution): publication/accession/target context, call IDs, safe errors, validation evidence and failed review attempts.
+- [Model diagnostic attribution](codebase.md#model-diagnostic-attribution): publication/accession/target context, call IDs, safe errors, validation evidence, failed review attempts, phase lifecycle logs and whole-conversion versus transport retries.

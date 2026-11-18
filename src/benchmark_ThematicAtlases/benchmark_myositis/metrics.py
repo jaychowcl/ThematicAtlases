@@ -7,6 +7,28 @@ PRICE_SOURCE = 'https://cloud.google.com/model-garden/pricing?hl=en_GB'
 PRICE_DATE = '2026-11-18'
 
 
+def conversion_invocation_statistics(events):
+    """Count observed whole conversions independently of transport attempts."""
+    finished = [event for event in events if event.get('event_type') == 'conversion_finished']
+    invocations = defaultdict(set)
+    unidentified = 0
+    for event in finished:
+        source = (event.get('attributes') or {}).get('source')
+        run_id = event.get('run_id')
+        if not isinstance(source, str) or not source or not isinstance(run_id, str) or not run_id:
+            unidentified += 1
+            continue
+        invocations[source].add(run_id)
+    by_source = {source: {'invocations':len(ids), 'logical_retries':max(0, len(ids)-1)}
+                 for source, ids in sorted(invocations.items())}
+    observed = sum(row['invocations'] for row in by_source.values())
+    return {'observed_invocations':observed,
+            'observed_logical_retries':sum(row['logical_retries'] for row in by_source.values()),
+            'duplicate_terminal_events':len(finished)-unidentified-observed,
+            'unidentified_terminal_events':unidentified, 'by_source':by_source,
+            'scope':'Distinct source/run_id pairs in conversion_finished events. Repeated invocations of the exact source in this frozen benchmark are logical retries; mirrors remain separate. Excludes HTTP retries, in-progress calls and calls without terminal evidence.'}
+
+
 def model_statistics(calls, validation_events=()):
     stages = defaultdict(lambda: {'calls':0, 'call_failures':0, 'transport_failures':0, 'reported_usage_calls':0,
         'wall_seconds_sum':0., 'provider_attempts':0, 'transport_retries':0,

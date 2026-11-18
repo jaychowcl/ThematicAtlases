@@ -506,8 +506,20 @@ def make_atlas(root, config):
 
 
 def run_phase(root, phase):
-    with measured(root, f'{phase}-invocation'):
-        return _run_phase(root, phase)
+    log = logging.getLogger(__name__)
+    log.info('benchmark phase=%s state=started', phase)
+    try:
+        with measured(root, f'{phase}-invocation'):
+            result = _run_phase(root, phase)
+    except WorkloadPause:
+        log.info('benchmark phase=%s state=paused', phase)
+        raise
+    except BaseException as error:
+        state = 'failed' if isinstance(error, Exception) else 'interrupted'
+        log.info('benchmark phase=%s state=%s error_type=%s', phase, state, type(error).__name__)
+        raise
+    log.info('benchmark phase=%s state=completed', phase)
+    return result
 
 
 def _run_phase(root, phase):
@@ -781,7 +793,7 @@ def build_report(root):
     cache_calls = [json.loads(line) for line in cache_log.read_text().splitlines()] if cache_log.exists() else []
     detail_path = root / "harmonization_details.json"
     details = read_json(detail_path) if detail_path.exists() else []
-    from .metrics import model_statistics, cost_estimate, elapsed_statistics, unresolved_items
+    from .metrics import model_statistics, cost_estimate, elapsed_statistics, unresolved_items, conversion_invocation_statistics
     embeddings = [read_json(p) for p in sorted((root / 'embedding_calls').glob('*.json'))]
     measurements = [read_json(p) for p in sorted((root / 'measurements').glob('*.json'))]
     text_coverage = publication_text_coverage(items['publication_text'])
@@ -840,6 +852,7 @@ def build_report(root):
             "ontology_response_cache": {"lookups": len(cache_calls), "hits": sum(item["hit"] for item in cache_calls),
                 "scope": "OntoStore.get_cached_response; inherited response cache cleared; other in-memory caches not instrumented"},
             "conversion_summaries": [event for event in events if event["event_type"] == "conversion_finished"],
+            "conversion_invocations": conversion_invocation_statistics(events),
             "msc_preparation_cache_hits": sum(event["event_type"] == "preparation_cache_hit" for event in events),
             "stage_events": [event for event in events if event["event_type"] in {"stage_finished", "stage_completed"}],
             "measurements": [read_json(p) for p in sorted((root / "measurements").glob("*.json"))],
