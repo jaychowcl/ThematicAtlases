@@ -523,7 +523,7 @@ def test_collect_datasets_writes_final_atlas_object(tmp_path) -> None:
     ).collect_datasets(query=["a"], out=str(outfile))
 
     document = AtlasDocument.load(outfile)
-    assert document.schema_version == "1.1"
+    assert document.schema_version == "1.2"
     assert [item.dataset_id for item in document.datasets] == ["GSE1"]
     assert [item.publication_id for item in document.publications] == ["1"]
 

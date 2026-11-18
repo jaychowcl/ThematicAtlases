@@ -122,9 +122,10 @@ def test_build_atlas_summary_reports_operations_and_scientific_profile() -> None
     assert "harmonization_quality_statuses" not in summary
     profile = summary["scientific_profile"]
     assert profile["samples_total"] == 1
-    assert profile["organisms"] == {"Homo sapiens": 1}
-    assert profile["sample_sources"] == {"lung biopsy": 1}
+    assert profile["organisms"] == {"human": 1}
+    assert profile["sample_sources"] == {"biopsy": 1, "lung biopsy": 1}
     assert profile["tissues_organs"] == {"lung": 1}
-    assert profile["diseases_conditions"] == {"pulmonary fibrosis": 1}
+    assert profile["diseases_conditions"] == {"fibrosis": 1}
     assert profile["platform_technologies"] == {"high-throughput sequencing": 1}
-    assert profile["observed_characteristics"]["disease"] == {"pulmonary fibrosis": 1}
+    assert profile["observed_characteristics"]["disease"] == {"fibrosis": 1}
+    assert profile["harmonized_characteristics"]["disease"] == {"pulmonary fibrosis": 1}

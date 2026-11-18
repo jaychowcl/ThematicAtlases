@@ -93,7 +93,7 @@ class AtlasHarmonizer:
         except ValueError:
             return "unsupported_repository"
         declared_repository = str(
-            record.get("metadata_repository") or ""
+            record.get("accession_repository") or record.get("metadata_repository") or ""
         ).strip().casefold()
         if declared_repository and declared_repository != capability.repository_id:
             return "repository_identity_mismatch"

@@ -257,36 +257,42 @@ class AtlasCollector:
         return self._deduplicate_repository_aliases(records)
 
     def _deduplicate_repository_aliases(self, records: list[dict]) -> list[dict]:
-        """Keep the first discovered record for linked GEO/ArrayExpress aliases."""
+        """Reconcile connected verified identities, retaining payload alternatives."""
         ordered = sorted(
             records,
             key=lambda record: int(record.get("_atlas_discovery_ordinal", len(records))),
         )
-        result: list[dict] = []
+        result: dict[int, dict] = {}
         alias_owners: dict[str, int] = {}
-        for record in ordered:
+        for record_index, record in enumerate(ordered):
             aliases = self._metadata_aliases(record)
             owner_indexes = {
                 alias_owners[alias] for alias in aliases if alias in alias_owners
             }
             if owner_indexes:
                 owner_index = min(owner_indexes)
+                for other in sorted(owner_indexes - {owner_index}):
+                    result[owner_index] = self._merge_alias_record(result[owner_index], result.pop(other))
+                    for alias, owner in list(alias_owners.items()):
+                        if owner == other:
+                            alias_owners[alias] = owner_index
                 result[owner_index] = self._merge_alias_record(result[owner_index], record)
                 for alias in aliases | self._metadata_aliases(result[owner_index]):
                     alias_owners[alias] = owner_index
                 continue
-            owner_index = len(result)
-            result.append(record)
+            owner_index = record_index
+            result[owner_index] = record
             for alias in aliases:
                 alias_owners[alias] = owner_index
         return [
             {key: value for key, value in record.items() if key != "_atlas_discovery_ordinal"}
-            for record in result
+            for record in result.values()
         ]
 
     @staticmethod
     def _metadata_aliases(record: dict) -> set[str]:
         aliases = {str(record.get("datalink_id") or "").strip().upper()}
+        aliases.update(record.get('verified_accession_aliases') or [])
         package = record.get("accession_metadata")
         series = package.get("series") if isinstance(package, dict) else None
         accessions = series.get("accession") if isinstance(series, dict) else None
@@ -299,7 +305,30 @@ class AtlasCollector:
 
     @staticmethod
     def _merge_alias_record(first: dict, later: dict) -> dict:
+        import hashlib
+        def quality(record):
+            payload = record.get('accession_metadata')
+            encoded = json.dumps(payload, sort_keys=True, default=str)
+            return (bool(payload), record.get('metadata_status') == 'available',
+                    (record.get('metadata_conversion') or {}).get('outcome', {}).get('validation') == 'valid',
+                    len(encoded), hashlib.sha256(encoded.encode()).hexdigest())
+        winner = max((first, later), key=quality)
         merged = dict(first)
+        for key in ('accession_metadata', 'metadata_status', 'metadata_repository', 'metadata_source', 'metadata_conversion'):
+            if key in winner:
+                merged[key] = winner[key]
+            else:
+                merged.pop(key, None)
+        merged['verified_accession_aliases'] = sorted(AtlasCollector._metadata_aliases(first) | AtlasCollector._metadata_aliases(later))
+        alternatives = []
+        for record in (first, later):
+            for candidate in [*(record.get('metadata_alternatives') or []),
+                              {key: record.get(key) for key in ('datalink_id', 'metadata_repository', 'metadata_status', 'accession_metadata')}]:
+                if candidate.get('accession_metadata') and candidate['accession_metadata'] != winner.get('accession_metadata') and candidate not in alternatives:
+                    alternatives.append(candidate)
+        if alternatives:
+            merged['metadata_alternatives'] = alternatives
+            merged['metadata_conflicts'] = True
         publications = []
         for publication in [
             *(first.get("publications") or []),

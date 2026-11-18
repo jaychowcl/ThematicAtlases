@@ -54,7 +54,7 @@ def test_negative_projection_preserves_existing_decision_and_confidence():
     assert review.criteria[0].passed is False
     assert review.confidence == 'medium'
     assert review.policy is None
-    assert SCHEMA_VERSION == '1.1'
+    assert SCHEMA_VERSION == '1.2'
 
 
 def test_typed_review_does_not_synthesize_policy():

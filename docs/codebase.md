@@ -1615,7 +1615,7 @@ and trace output are not part of the tracked source tree.
 
 - `pyproject.toml` uses `setuptools.build_meta`.
 - Project metadata names the package `ThematicAtlases`.
-- Package version metadata is `6.0.0`; new output uses Atlas document schema 1.1 and canonical MSC MINiML 3.1 metadata with optional retained patch 3.2 provenance. Readers retain the previous contracts. Harmonization checkpoints bind AC source, prompts, policies and serialization identity.
+- Package version metadata is `6.0.0`; new output uses Atlas document schema 1.2 and canonical MSC MINiML 3.1 metadata with optional retained patch 3.2 provenance. Readers retain the previous contracts. Harmonization checkpoints bind AC source, prompts, policies and serialization identity.
 - Python requirement is `>=3.10`.
 - License metadata is `GPL-3.0-or-later`.
 - Runtime dependencies contain independently installable
@@ -2889,7 +2889,7 @@ workers and downstream forks retain the cap.
 unchanged. New reviews retain raw confidence without generating publication policy,
 model-assessment or accession-action records from the excluded AC policy proposal.
 
-New Atlas JSON uses schema 1.1; readers accept 1.0 and 1.1. PublicationReview stores
+The 2026-11-16 contract introduced schema 1.1; [Atlas 1.2](#atlas12-reliability) is now the write contract and retains both historical read versions. PublicationReview stores
 confidence and optionally a historical typed PublicationPolicy. Historical policy
 records round-trip without controlling current filtering, and absent policies stay
 absent/null. Negative thematic-relevance criteria retain `passed=false` at every
@@ -2930,3 +2930,46 @@ All three consumers require MSC `>=9,<10`. This API change does not change MINiM
 rewritten. Accepted source pins are promoted only after offline integration checks.
 
 The complete offline consumer suite for this migration: 833 passed, 4 live-provider tests skipped.
+
+
+<a id="atlas12-reliability"></a>
+## Atlas 1.2 fidelity and independent outcomes
+
+New native documents write 1.2; TA and MSC continue to read 1.0/1.1 without
+reconstructing absent historical states as success. Dataset `metadata_status`,
+publication review `status`, and harmonization `status` use `OperationStatusV2`
+independently. The aggregate dataset state is a workflow-progress label; it does
+not prove metadata success, completed review or annotation readiness.
+`accession_repository` identifies the supported accession capability, while
+`source_repository` records the supplying metadata provider. Verified ENA fallback
+therefore does not make an ArrayExpress accession ineligible.
+
+`AtlasDocumentAdapter` retains review reasoning separately from evidence,
+criterion definitions, AC accession assessments and contract revisions. Failed
+reviews clear accepted judgement/confidence consistently and retain safe errors.
+Only validated exclusions remove associations under `not_relevant`; unavailable
+text, failed decisions and uncertainty remain retained. Mixed cohorts and their
+comparators are preserved; sample-level eligibility is not inferred.
+
+Projection resolves flat and occurrence-shaped harmonization targets against
+canonical source metadata, retaining raw scalar values, paths, matches and
+provenance. Contradictory raw values or unresolvable pointers yield diagnostics
+and partial harmonization coverage. A JSON path is never substituted for a raw
+value. Interpretation and fallback provenance remain evidence, not asserted
+source observations.
+
+Alias consolidation closes verified connected components, preserves first-seen
+identity/order, and deterministically selects a whole payload by usable content,
+completeness and validation. Conflicting alternatives remain collection evidence;
+fields from incompatible variants are not blended. Parent/subseries relations are
+not aliases. Scientific summaries traverse all packages, separate raw observations
+from harmonized characteristics, require valid platform references, and report
+rows, namespace-qualified sample identifiers and overlap. Donors remain unknown.
+
+The context builder now includes bounded summary/design fields and reports
+omissions. Optional provider failures preserve valid partial metadata and their
+safe errors. No declarations or source values are manufactured to bypass MSC
+validation. Validate with `pytest tests/test_atlas_reliability.py
+ tests/test_atlas_document_v1.py tests/test_metadata_conversion.py
+ tests/test_checkpoint_v2_e2e.py`; intentional additive fields have separate 1.2
+golden fixtures, leaving historical contracts untouched.

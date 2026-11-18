@@ -477,3 +477,5 @@ Use `--query <keyword>` when the id is unknown.
   keywords: max_review_criteria, MAX_CRITERIA, review contract 12, historical publication_policy, confidence, Atlas 1.1, MINiML 3.1, egress
 
 - [MSC 9 metadata pipeline](codebase.md#msc9-metadata-pipeline): typed preparation/runtime options, canonical converter, independent expansion, partial outcomes, consumer migration and preserved checkpoints.
+
+- [Atlas 1.2 fidelity and independent outcomes](codebase.md#atlas12-reliability): metadata/review/harmonization status, legacy reads, assessments, occurrence projection, aliases, source observations and sample identity.

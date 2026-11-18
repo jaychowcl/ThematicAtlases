@@ -450,6 +450,7 @@ def test_review_publication_texts_parses_agentic_curator_schema() -> None:
     }
     assert stored_review == {
         "theme": "fibrosis",
+        "review_status": "completed",
         "strategy": "direct",
         "evidences": [
             {
@@ -743,9 +744,9 @@ def test_publication_context_uses_capability_review_identities() -> None:
     assert contexts["1"]["title"] == "Shared publication"
     assert contexts["1"]["accessions"] == ["GSE1", "GSE2", "E-MTAB-6486"]
     assert contexts["1"]["metadata"] == [
-        {"accession": "GSE1", "status": "pending", "context": ""},
-        {"accession": "GSE2", "status": "pending", "context": ""},
-        {"accession": "E-MTAB-6486", "status": "pending", "context": ""},
+        {"accession": "GSE1", "status": "pending", "context": "", "context_coverage": {"max_chars": 2000, "included_entries": 0, "omitted_entries": 0, "truncated": False, "truncated_series_fields": [], "series_value_limits": {"title": 300, "overall_design": 800, "summary": 600}}},
+        {"accession": "GSE2", "status": "pending", "context": "", "context_coverage": {"max_chars": 2000, "included_entries": 0, "omitted_entries": 0, "truncated": False, "truncated_series_fields": [], "series_value_limits": {"title": 300, "overall_design": 800, "summary": 600}}},
+        {"accession": "E-MTAB-6486", "status": "pending", "context": "", "context_coverage": {"max_chars": 2000, "included_entries": 0, "omitted_entries": 0, "truncated": False, "truncated_series_fields": [], "series_value_limits": {"title": 300, "overall_design": 800, "summary": 600}}},
     ]
 
 
@@ -2129,7 +2130,7 @@ def test_resume_rereviews_when_metadata_becomes_available(tmp_path, monkeypatch)
     monkeypatch.setattr(
         review_module,
         "build_miniml_metadata_context",
-        lambda metadata: "compact metadata" if metadata else "",
+        lambda metadata, **kwargs: "compact metadata" if metadata else "",
     )
     FakeReviewer.calls = []
     review = PublicationTextReviewer()
@@ -2304,6 +2305,7 @@ def test_agentic_curator_review_preserves_raw_text_when_json_parse_fails() -> No
 
     assert result == {
         "theme": "fibrosis",
+        "review_status": "failed",
         "strategy": "direct",
         "evidences": [],
         "judgement": "",

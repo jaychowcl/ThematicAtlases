@@ -88,6 +88,9 @@ class MetadataConversionAdapter:
                         error = None
                     else:
                         error = outcome.error.to_dict() if outcome.error else {"error_type": "InvalidConversionOutcome", "retry_category": "terminal"}
+                        if previous is None and outcome.payload and outcome.validation == 'valid':
+                            previous = checkpoint_payload(outcome.payload, checkpoint_version=1,
+                                input_hash=self.input_hash, settings=self.settings, outcome=outcome.to_dict())
                         payload = dict(previous or checkpoint_payload([], checkpoint_version=1))
                         payload.pop('next_retry_at', None)
                         payload.update(input_hash=self.input_hash, settings=self.settings, last_failure=outcome.to_dict())

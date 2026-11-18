@@ -214,7 +214,7 @@ def test_trace_reading_benchmarks_use_sqlite_without_stage_json(tmp_path):
 
 @pytest.mark.parametrize('scenario', ['default', 'review_first', 'partial', 'empty', 'interrupted_publication'])
 def test_checkpoint_v2_golden_offline_workflows(tmp_path, monkeypatch, scenario):
-    golden = json.loads((Path(__file__).parent/'fixtures/contracts/checkpoint-v2-workflows.json').read_text())
+    golden = json.loads((Path(__file__).parent/'fixtures/contracts/checkpoint-v2-atlas-1_2-workflows.json').read_text())
     expected = golden['scenarios'][scenario]
     atlas, epmc, converter, reviewer, harmonizer = components(
         partial=scenario == 'partial', empty=scenario == 'empty')

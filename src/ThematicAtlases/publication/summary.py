@@ -48,7 +48,7 @@ def build_atlas_summary(atlas: dict, atlas_path: str | None = None) -> dict:
     for item in publication_texts.values():
         review = item.get("agentic_curator", {}) if isinstance(item, dict) else {}
         judgement = review.get("judgement") if isinstance(review, dict) else None
-        reviews[_normalized(judgement) or "unreviewed"] += 1
+        reviews['failed' if review.get('review_status') == 'failed' else _normalized(judgement) or "unreviewed"] += 1
 
     publication_keys = set()
     for accession in accessions:
@@ -63,7 +63,7 @@ def build_atlas_summary(atlas: dict, atlas_path: str | None = None) -> dict:
 
     scientific = _scientific_profile(accessions)
     return {
-        "schema_version": "1.0",
+        "schema_version": "1.1",
         "atlas_path": atlas_path,
         "counts": {
             "accessions": len(accessions),
@@ -85,12 +85,14 @@ def _scientific_profile(accessions: list[dict]) -> dict:
     counts = {name: Counter() for name in ("organisms", "sample_sources", "tissues_organs", "diseases_conditions", "platform_technologies")}
     unknown = Counter()
     observed: dict[str, Counter] = defaultdict(Counter)
+    harmonized: dict[str, Counter] = defaultdict(Counter)
+    identifiers = Counter()
+    missing_identifiers = 0
     samples_total = 0
 
-    for accession in accessions:
-        metadata = accession.get("accession_metadata")
-        if not isinstance(metadata, dict):
-            continue
+    packages = ((accession, package) for accession in accessions
+                for package in metadata_packages(accession.get('accession_metadata')))
+    for accession, metadata in packages:
         platforms = _platforms(metadata)
         samples = metadata.get("sample", [])
         if isinstance(samples, dict):
@@ -101,18 +103,29 @@ def _scientific_profile(accessions: list[dict]) -> dict:
             if not isinstance(sample, dict):
                 continue
             samples_total += 1
+            identifier = sample_identity(sample, accession)
+            if identifier:
+                identifiers[identifier] += 1
+            else:
+                missing_identifiers += 1
             values = {name: set() for name in counts}
             characteristics: dict[str, set[str]] = defaultdict(set)
+            annotations: dict[str, set[str]] = defaultdict(set)
             channels = sample.get("channel", [])
             if isinstance(channels, dict):
                 channels = [channels]
             for channel in channels if isinstance(channels, list) else []:
                 if not isinstance(channel, dict):
                     continue
-                values["sample_sources"].update(_field_values(channel, "source"))
+                values["sample_sources"].update(_raw_field_values(channel, "source"))
                 values["organisms"].update(_organism_values(channel))
                 for tag, tag_values in _characteristics(channel).items():
                     characteristics[tag].update(tag_values)
+                for annotation in iter_harmonized_values(channel.get('characteristics', [])):
+                    annotations[_normalized(annotation.field)].add(str(annotation.value))
+            for tag, tag_values in annotations.items():
+                for value in tag_values:
+                    harmonized[tag][value] += 1
             for tag, tag_values in characteristics.items():
                 for value in tag_values:
                     observed[tag][value] += 1
@@ -128,12 +141,42 @@ def _scientific_profile(accessions: list[dict]) -> dict:
 
     return {
         "samples_total": samples_total,
+        "distinct_sample_identifiers": len(identifiers),
+        "sample_rows_without_identifiers": missing_identifiers,
+        "sample_identifier_overlap": dict(sorted((key, count) for key, count in identifiers.items() if count > 1)),
+        "sample_identifier_unit": "namespace-qualified repository sample identifier; overlap counts row occurrences",
+        "biological_donors": None,
+        "profile_value_basis": "source observations; derived characteristics reported separately",
         **{name: dict(sorted(counter.items())) for name, counter in counts.items()},
         "unknown_samples": {name: unknown[name] for name in counts},
         "observed_characteristics": {
             tag: dict(sorted(values.items())) for tag, values in sorted(observed.items())
         },
+        "harmonized_characteristics": {
+            tag: dict(sorted(values.items())) for tag, values in sorted(harmonized.items())
+        },
     }
+
+
+def metadata_packages(metadata):
+    """Iterate the supported raw and native package collection shapes."""
+    if isinstance(metadata, dict) and set(metadata) == {'packages'}:
+        metadata = metadata['packages']
+    if isinstance(metadata, dict):
+        return [metadata]
+    return [item for item in metadata if isinstance(item, dict)] if isinstance(metadata, list) else []
+
+
+def sample_identity(sample, accession):
+    """Qualify source sample identifiers without inferring biological donors."""
+    identifier = str(sample.get('iid') or '').strip()
+    if not identifier:
+        return None
+    upper = identifier.upper()
+    namespace = ('geo' if upper.startswith('GSM') else 'biosample' if upper.startswith(('SAMN', 'SAMEA', 'SAMD'))
+                 else 'insdc-sample' if upper.startswith(('ERS', 'SRS', 'DRS'))
+                 else accession.get('accession_repository') or accession.get('metadata_repository') or 'unknown')
+    return f'{namespace}:{identifier}'
 
 
 def _platforms(metadata: dict) -> dict[str, set[str]]:
@@ -143,7 +186,7 @@ def _platforms(metadata: dict) -> dict[str, set[str]]:
         platforms = [platforms]
     for platform in platforms if isinstance(platforms, list) else []:
         if isinstance(platform, dict):
-            result[str(platform.get("iid") or platform.get("id") or "")] = set(_field_values(platform, "technology"))
+            result[str(platform.get("iid") or platform.get("id") or "")] = set(_raw_field_values(platform, "technology"))
     return result
 
 
@@ -155,8 +198,6 @@ def _sample_platforms(sample: dict, platforms: dict[str, set[str]]) -> set[str]:
     for ref in refs if isinstance(refs, list) else []:
         key = str(ref.get("ref") or "") if isinstance(ref, dict) else str(ref)
         result.update(platforms.get(key, set()))
-    if not result and len(platforms) == 1:
-        result.update(next(iter(platforms.values())))
     return result
 
 
@@ -167,15 +208,10 @@ def _organism_values(channel: dict) -> set[str]:
     result = set()
     for organism in organisms:
         if isinstance(organism, dict):
-            annotated = _harmonized_values(organism, {"organism", "species"})
-            if annotated:
-                result.update(annotated)
-            else:
-                result.update(_raw_field_values(organism, "name"))
-                result.update(_raw_field_values(organism, "value"))
+            result.update(_raw_field_values(organism, "name"))
+            result.update(_raw_field_values(organism, "value"))
         elif _normalized(organism):
             result.add(str(organism).strip())
-    result.update(_harmonized_values(channel, {"organism", "species"}))
     return result
 
 
@@ -184,23 +220,14 @@ def _characteristics(channel: dict) -> dict[str, set[str]]:
     items = channel.get("characteristics", [])
     if isinstance(items, dict):
         items = [items]
-    harmonized: dict[str, set[str]] = defaultdict(set)
-    for value in iter_harmonized_values(items):
-        if _normalized(value.value):
-            harmonized[_normalized(value.field)].add(str(value.value).strip())
-    consumed: set[str] = set()
     for item in items if isinstance(items, list) else []:
         if not isinstance(item, dict):
             continue
         name = _normalized(item.get("name"))
         if not name or name.startswith("hz "):
             continue
-        values = harmonized.get(name) or _raw_field_values(item, "value")
+        values = _raw_field_values(item, "value")
         grouped[name].update(values)
-        consumed.add(name)
-    for field, values in harmonized.items():
-        if field not in consumed:
-            grouped[field].update(values)
     return dict(grouped)
 
 

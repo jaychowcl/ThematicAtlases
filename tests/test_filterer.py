@@ -231,7 +231,7 @@ def test_filter_jsons_reviews_publication_texts_with_agentic_curator_namespace(
             "accession_metadata": {
                 "series": {
                     "title": "Series metadata",
-                    "summary": "must not enter the prompt",
+                    "summary": "Authoritative series summary",
                 },
                 "platform": {"title": "platform must not enter the prompt"},
                 "sample": [{"channel": [{
@@ -267,9 +267,10 @@ def test_filter_jsons_reviews_publication_texts_with_agentic_curator_namespace(
                     "accession": "GSE1",
                     "status": "available",
                     "context": (
-                        "Study: Series metadata | source=fibrotic lung; "
+                        "Study: Series metadata | Summary: Authoritative series summary | source=fibrotic lung; "
                         "organism=Homo sapiens"
                     ),
+                    "context_coverage": {"max_chars": 2000, "included_entries": 2, "omitted_entries": 0, "truncated": False, "truncated_series_fields": [], "series_value_limits": {"title": 300, "overall_design": 800, "summary": 600}},
                 }
             ],
             "title": "Fibrosis atlas publication",

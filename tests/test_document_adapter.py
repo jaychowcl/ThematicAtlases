@@ -56,7 +56,7 @@ def _legacy_atlas():
                 "metadata_status": "available",
                 "accession_metadata": {
                     "series": {"iid": "GSE1"},
-                    "sample": [{"iid": "GSM1"}],
+                    "sample": [{"iid": "GSM1", "organism": "Homo sapiens", "tissue": "lung", "disease": "unknown syndrome"}],
                 },
                 "publications": [
                     {
@@ -312,7 +312,7 @@ def test_adapter_rejects_legacy_miniml_package_metadata():
     legacy["accessions"][0]["accession_metadata"] = {
         "miniml_schema_version": "1.0",
         "series": {"iid": "GSE1"},
-        "sample": [{"iid": "GSM1"}],
+        "sample": [{"iid": "GSM1", "organism": "Homo sapiens", "tissue": "lung", "disease": "unknown syndrome"}],
         "mage_tab": {"version": "1.1"},
     }
 

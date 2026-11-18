@@ -22,8 +22,8 @@ from meta_standards_converter.runtime_contracts import (
 from ThematicAtlases.miniml_boundary import canonicalize_atlas_metadata
 
 
-SCHEMA_VERSION = "1.1"
-SUPPORTED_SCHEMA_VERSIONS = {"1.0", "1.1"}
+SCHEMA_VERSION = "1.2"
+SUPPORTED_SCHEMA_VERSIONS = {"1.0", "1.1", "1.2"}
 
 
 class _ValueEnum(str, Enum):
@@ -102,11 +102,17 @@ class PublicationPolicy:
 
 @dataclass(frozen=True)
 class PublicationReview:
-    judgement: Judgement
+    judgement: Judgement | None
     criteria: tuple[ReviewCriterion, ...] = ()
     evidence: tuple[Mapping[str, Any], ...] = ()
     confidence: str | None = None
     policy: PublicationPolicy | None = None
+    status: OperationStatusV2 | None = None
+    reasoning: str | None = None
+    criteria_definitions: tuple[Mapping[str, Any], ...] = ()
+    accession_assessments: tuple[Mapping[str, Any], ...] = ()
+    review_revision: str | int | None = None
+    evidence_contract_version: str | int | None = None
 
     def __post_init__(self):
         if self.confidence not in {None, "low", "medium", "high"}:
@@ -133,6 +139,7 @@ class HarmonizationTarget:
     raw_value: str
     path: str
     match: OntologyMatch | None = None
+    provenance: Mapping[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -197,6 +204,8 @@ class Dataset:
     review: PublicationReview | None = None
     harmonization: HarmonizationResult | None = None
     diagnostics: tuple[Diagnostic, ...] = ()
+    accession_repository: str | None = None
+    metadata_status: OperationStatusV2 | None = None
 
 
 @dataclass(frozen=True)
@@ -274,7 +283,9 @@ def _review(value: Any, name: str = "PublicationReview") -> PublicationReview | 
     if value is None:
         return None
     data = _mapping(value, name)
-    _only(data, {"judgement", "confidence", "policy", "criteria", "evidence"}, name)
+    from meta_standards_converter.atlas_v1.review import REVIEW_DETAIL_FIELDS, validate_review_details
+    _only(data, {"judgement", "confidence", "policy", "criteria", "evidence"} | REVIEW_DETAIL_FIELDS, name)
+    validate_review_details(data, name)
     confidence = data.get("confidence")
     if confidence not in {None, "low", "medium", "high"}:
         raise ValueError("invalid publication confidence")
@@ -300,11 +311,17 @@ def _review(value: Any, name: str = "PublicationReview") -> PublicationReview | 
     for index, raw in enumerate(evidence):
         _mapping(raw, f"{name}.evidence[{index}]")
     return PublicationReview(
-        judgement=Judgement(data["judgement"]),
+        judgement=Judgement(data["judgement"]) if data.get("judgement") is not None else None,
         confidence=confidence,
         policy=policy,
         criteria=tuple(criteria),
         evidence=tuple(evidence),
+        status=OperationStatusV2.from_dict(data['status']) if data.get('status') is not None else None,
+        reasoning=data.get('reasoning'),
+        criteria_definitions=tuple(data.get('criteria_definitions', [])),
+        accession_assessments=tuple(data.get('accession_assessments', [])),
+        review_revision=data.get('review_revision'),
+        evidence_contract_version=data.get('evidence_contract_version'),
     )
 
 
@@ -319,7 +336,7 @@ def _harmonization(
     for index, raw in enumerate(_list(data.get("targets"), f"{name}.targets")):
         item_name = f"{name}.targets[{index}]"
         item = _mapping(raw, item_name)
-        _only(item, {"raw_value", "path", "match"}, item_name)
+        _only(item, {"raw_value", "path", "match", "provenance"}, item_name)
         raw_value = _nonblank(item.get("raw_value"), f"{item_name}.raw_value")
         path = _nonblank(item.get("path"), f"{item_name}.path")
         match = item.get("match")
@@ -343,7 +360,8 @@ def _harmonization(
                 ),
             )
         targets.append(
-            HarmonizationTarget(raw_value=raw_value, path=path, match=match)
+            HarmonizationTarget(raw_value=raw_value, path=path, match=match,
+                                provenance=dict(_mapping(item.get('provenance', {}), f'{item_name}.provenance')))
         )
     raw_status = _mapping(data.get("status"), f"{name}.status")
     status = OperationStatusV2.from_dict(raw_status)
@@ -399,6 +417,9 @@ class AtlasDocument:
             if not isinstance(dataset.status, DatasetStatus):
                 raise ValueError("dataset status must be a DatasetStatus")
             _mapping(dataset.metadata, "metadata")
+            _optional_string(dataset.accession_repository, 'accession_repository')
+            if dataset.metadata_status is not None:
+                OperationStatusV2.from_dict(_plain(dataset.metadata_status))
             canonicalize_atlas_metadata(dataset.metadata)
             if not isinstance(dataset.publication_ids, (tuple, list)):
                 raise ValueError(
@@ -517,6 +538,8 @@ class AtlasDocument:
                     "review",
                     "harmonization",
                     "diagnostics",
+                    "accession_repository",
+                    "metadata_status",
                 },
                 "Dataset",
             )
@@ -562,6 +585,8 @@ class AtlasDocument:
                         f"datasets[{dataset_index}].harmonization",
                     ),
                     diagnostics=tuple(diagnostics),
+                    accession_repository=_optional_string(item.get('accession_repository'), 'accession_repository'),
+                    metadata_status=OperationStatusV2.from_dict(item['metadata_status']) if item.get('metadata_status') is not None else None,
                 )
             )
 

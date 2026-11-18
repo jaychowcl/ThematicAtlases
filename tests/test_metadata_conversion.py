@@ -102,6 +102,18 @@ def test_incomplete_empty_conversion_is_not_no_data(tmp_path):
     assert result[0]['metadata_status']=='error'
 
 
+def test_failed_conversion_with_valid_partial_payload_retains_data_and_failure(tmp_path):
+    partial = outcome('GSE1', partial=True)
+    partial.items[0].execution = 'failed'
+    partial.items[0].error = SafeErrorEnvelope('OptionalProviderTimeout', retry_category=RetryCategory.RETRYABLE)
+    store = CheckpointStore(tmp_path/'state.sqlite')
+    result = MetadataConversionAdapter('geo', converter=Converter(partial)).collect([{'datalink_id': 'GSE1'}], store)
+    assert result[0]['metadata_status'] == 'partial'
+    assert result[0]['accession_metadata']['series']['iid'] == 'GSE1'
+    assert store.get('metadata_conversion', 'geo:GSE1')['status'] == 'retryable_error'
+    assert result[0]['metadata_conversion']['last_failure']['error']['error_type'] == 'OptionalProviderTimeout'
+
+
 def test_collector_rejects_retired_tags_even_without_geo_handler():
     from ThematicAtlases.collector import AtlasCollector
     with pytest.raises(ValueError,match='metadata_conversion'):

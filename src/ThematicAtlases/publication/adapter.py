@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import Any
 
 from ThematicAtlases.domain import (
@@ -29,8 +29,13 @@ from ThematicAtlases.domain import (
 )
 from ThematicAtlases.miniml_boundary import canonicalize_atlas_metadata
 from meta_standards_converter.runtime_contracts import (
+    CompletenessStatus,
+    EvidenceConfidence,
     ExecutionStatus,
     OperationStatusV2,
+    PublicationDisposition,
+    SafeErrorEnvelope,
+    ValidationStatus,
 )
 
 
@@ -140,11 +145,9 @@ class AtlasDocumentAdapter:
             record: dict[str, Any] = {
                 "datalink_id": dataset.dataset_id,
                 "metadata_repository": dataset.source_repository,
-                "metadata_status": (
-                    "error"
-                    if dataset.status == DatasetStatus.FAILED
-                    else "available" if metadata else "unavailable"
-                ),
+                "accession_repository": dataset.accession_repository,
+                "metadata_status": self._legacy_metadata_status(dataset),
+                "metadata_operation_status": dataset.metadata_status.to_dict() if dataset.metadata_status else None,
                 "accession_metadata": metadata or None,
                 "publications": [
                     self._legacy_publication(publications[publication_id])
@@ -219,8 +222,19 @@ class AtlasDocumentAdapter:
             publication_ids,
             operation_status,
         )
-        diagnostics = self._diagnostics(record, operation_status)
-        harmonization = self._harmonization(details, operation_status)
+        diagnostics = list(self._diagnostics(record, operation_status))
+        harmonization = self._harmonization(details, operation_status, metadata, diagnostics)
+        if record.get('metadata_conflicts'):
+            diagnostics.append(Diagnostic('metadata_alias_conflict',
+                'Verified aliases supplied conflicting metadata; alternatives retained in collection evidence.',
+                DiagnosticSeverity.WARNING))
+        accession_repository = record.get('accession_repository')
+        if accession_repository is None:
+            from ThematicAtlases.repository_capabilities import RepositoryCapabilityRegistry
+            try:
+                accession_repository = RepositoryCapabilityRegistry().for_accession(dataset_id).repository_id
+            except ValueError:
+                pass
         return Dataset(
             dataset_id=dataset_id,
             source_repository=repository,
@@ -229,7 +243,9 @@ class AtlasDocumentAdapter:
             metadata=metadata,
             publication_ids=tuple(publication_ids),
             harmonization=harmonization,
-            diagnostics=diagnostics,
+            diagnostics=tuple(diagnostics),
+            accession_repository=accession_repository,
+            metadata_status=self._metadata_status(record),
         )
 
     @staticmethod
@@ -252,9 +268,45 @@ class AtlasDocumentAdapter:
             return DatasetStatus.FAILED
         if metadata:
             return DatasetStatus.COLLECTED
-        if publication_ids:
-            return DatasetStatus.REVIEWED
         return DatasetStatus.DISCOVERED
+
+    @staticmethod
+    def _metadata_status(record: Mapping[str, Any]) -> OperationStatusV2 | None:
+        raw_status = record.get('metadata_operation_status')
+        if isinstance(raw_status, Mapping):
+            return OperationStatusV2.from_dict(raw_status)
+        state = record.get('metadata_status')
+        if state not in {'available', 'partial', 'unavailable', 'error', 'failed', 'pending', 'unsupported'}:
+            return None
+        conversion = record.get('metadata_conversion') or {}
+        outcome = conversion.get('outcome') or {}
+        execution = (ExecutionStatus.SUCCEEDED if state in {'available', 'unavailable'} else
+                     ExecutionStatus.DEGRADED if state == 'partial' else
+                     ExecutionStatus.FAILED if state in {'error', 'failed'} else ExecutionStatus.NOT_RUN)
+        completeness = (CompletenessStatus.PARTIAL if state == 'partial' else
+                        CompletenessStatus.EMPTY if state in {'unavailable', 'unsupported', 'pending'} else
+                        CompletenessStatus(outcome.get('completeness', 'unknown')))
+        validation = ValidationStatus(outcome.get('validation', 'not_run'))
+        from ThematicAtlases.runtime.metadata_recovery import provider_issues
+        latest = conversion.get('last_failure') or outcome
+        raw_errors = [latest['error']] if isinstance(latest.get('error'), Mapping) else []
+        raw_errors.extend(issue['error'] for issue in provider_issues(conversion))
+        errors = {error.get('correlation_id'): SafeErrorEnvelope.from_dict(error) for error in raw_errors}
+        return OperationStatusV2(execution, completeness, EvidenceConfidence.NOT_ASSESSED,
+            validation, PublicationDisposition.REVIEW_REQUIRED if state in {'partial', 'available'} else
+            PublicationDisposition.BLOCKED if execution is ExecutionStatus.FAILED else PublicationDisposition.NOT_REQUESTED,
+            f'metadata_{state}', tuple(errors.values()))
+
+    @staticmethod
+    def _legacy_metadata_status(dataset: Dataset) -> str:
+        status = dataset.metadata_status
+        if status is None:
+            return 'unknown'
+        if dataset.metadata:
+            return 'partial' if status.completeness is CompletenessStatus.PARTIAL or status.execution in {
+                ExecutionStatus.DEGRADED, ExecutionStatus.FAILED} else 'available'
+        return ('error' if status.execution is ExecutionStatus.FAILED else 'pending'
+                if status.execution is ExecutionStatus.NOT_RUN else 'unavailable')
 
     @staticmethod
     def _diagnostics(
@@ -396,23 +448,25 @@ class AtlasDocumentAdapter:
         normalized = "_".join(
             str(value.get("judgement") or "").lower().replace("-", " ").split()
         )
-        if normalized not in {item.value for item in Judgement}:
+        failed = value.get('review_status') == 'failed'
+        not_run = value.get('review_status') in {'not_run', 'unreviewed'}
+        if normalized not in {item.value for item in Judgement} and not (failed or not_run):
             return None
         confidence = self._optional_text(value.get("confidence"))
-        if value.get("review_status") == "failed" or confidence not in {"low", "medium", "high"}:
+        if failed or not_run or confidence not in {"low", "medium", "high"}:
             confidence = None
         policy = value.get("publication_policy")
         passed = {
             Judgement.RELEVANT.value: True,
             Judgement.NOT_RELEVANT.value: False,
             Judgement.UNSURE.value: None,
-        }[normalized]
+        }.get(normalized) if not (failed or not_run) else None
         reasoning = self._optional_text(value.get("reasoning"))
         criterion = ReviewCriterion(
             criterion="thematic_relevance",
             passed=passed,
-            confidence=self._optional_text(value.get("confidence")),
-            evidence=reasoning,
+            confidence=confidence,
+            evidence=None,
         )
         raw_evidence = value.get("evidences", []) or []
         if isinstance(raw_evidence, Mapping):
@@ -422,12 +476,37 @@ class AtlasDocumentAdapter:
         evidence = []
         for item in raw_evidence:
             evidence.append(dict(item) if isinstance(item, Mapping) else {"text": str(item)})
+        status = None
+        if isinstance(value.get('status'), Mapping):
+            status = OperationStatusV2.from_dict(value['status'])
+        elif failed or not_run or value.get('review_status') == 'completed':
+            errors = ()
+            if isinstance(value.get('error'), Mapping):
+                import hashlib
+                import json
+                error = dict(value['error'])
+                error.setdefault('contract_version', '1.0')
+                error.setdefault('correlation_id', hashlib.sha256(json.dumps(error, sort_keys=True).encode()).hexdigest())
+                errors = (SafeErrorEnvelope.from_dict(error),)
+            status = OperationStatusV2(
+                ExecutionStatus.FAILED if failed else ExecutionStatus.NOT_RUN if not_run else ExecutionStatus.SUCCEEDED,
+                CompletenessStatus.EMPTY if failed or not_run else CompletenessStatus.COMPLETE,
+                EvidenceConfidence.NOT_ASSESSED if failed or not_run else EvidenceConfidence(confidence or 'not_assessed'),
+                ValidationStatus.NOT_RUN if not_run else ValidationStatus.INVALID if failed else ValidationStatus.VALID,
+                PublicationDisposition.REVIEW_REQUIRED,
+                'review_failed' if failed else 'review_not_run' if not_run else 'review_completed', errors)
         return PublicationReview(
-            judgement=Judgement(normalized),
+            judgement=None if failed or not_run else Judgement(normalized),
             confidence=confidence,
-            policy=PublicationPolicy(**policy) if policy is not None else None,
+            policy=PublicationPolicy(**policy) if policy is not None and not (failed or not_run) else None,
             criteria=(criterion,),
             evidence=tuple(evidence),
+            status=status,
+            reasoning=reasoning,
+            criteria_definitions=tuple(deepcopy(value.get('criteria') or [])) if not (failed or not_run) else (),
+            accession_assessments=tuple(deepcopy(value.get('accession_assessments') or [])) if not (failed or not_run) else (),
+            review_revision=value.get('review_revision'),
+            evidence_contract_version=value.get('evidence_contract_version'),
         )
 
     @staticmethod
@@ -458,38 +537,74 @@ class AtlasDocumentAdapter:
         self,
         details: Mapping[str, Any] | None,
         operation_status: OperationStatusV2 | None,
+        metadata: Mapping[str, Any] | None = None,
+        diagnostics: list[Diagnostic] | None = None,
     ) -> HarmonizationResult | None:
         if operation_status is None:
             return None
         details = details if isinstance(details, Mapping) else {}
         targets = []
+        unresolved = 0
         for raw in details.get("harmonization_targets", []) or []:
             if not isinstance(raw, Mapping):
+                unresolved += 1
                 continue
-            path = str(
-                raw.get("path")
-                or raw.get("json_path")
-                or raw.get("pre_hz_label_path")
-                or raw.get("pre_hz_field_path")
-                or ""
-            ).strip()
-            if not path:
-                continue
-            raw_value = str(
-                raw.get("raw_value")
-                or raw.get("pre_hz_label")
-                or raw.get("value")
-                or raw.get("label")
-                or path
-            )
-            match = self._ontology_match(raw.get("match") or raw)
-            targets.append(
-                HarmonizationTarget(raw_value=raw_value, path=path, match=match)
-            )
+            occurrences = raw.get('occurrences') or [raw]
+            for occurrence in occurrences:
+                path = ''
+                try:
+                    path = str(occurrence.get('pre_hz_label_path') or occurrence.get('path') or
+                               occurrence.get('json_path') or occurrence.get('pre_hz_field_path') or '')
+                    if not path.startswith('/'):
+                        raise ValueError('missing source pointer')
+                    if metadata is not None:
+                        if 'packages' in metadata and path.split('/')[1].isdigit():
+                            path = '/packages' + path
+                        source = self._source_value(metadata, path)
+                        if isinstance(source, (Mapping, list, tuple)) or source is None or not str(source).strip():
+                            raise ValueError('source pointer is not a scalar value')
+                        raw_value = str(source)
+                        if raw.get('raw_value') is not None and str(raw['raw_value']) != raw_value:
+                            raise ValueError('declared raw value contradicts source pointer')
+                    else:
+                        raw_value = raw.get('raw_value', raw.get('pre_hz_label'))
+                        if raw_value is None or not str(raw_value).strip():
+                            raise ValueError('raw value and source metadata unavailable')
+                        raw_value = str(raw_value)
+                    provenance = {k: deepcopy(raw[k]) for k in
+                        ('source', 'target_derivation', 'derivation_type', 'derivation', 'review_state',
+                         'fallback_reason', 'pre_hz_field', 'pre_hz_label') if k in raw}
+                    provenance.update(target_id=raw.get('id'), occurrence=deepcopy(dict(occurrence)))
+                    targets.append(HarmonizationTarget(raw_value, path,
+                        self._ontology_match(raw.get('match') or raw), provenance))
+                except (KeyError, IndexError, TypeError, ValueError) as error:
+                    unresolved += 1
+                    if diagnostics is not None:
+                        diagnostics.append(Diagnostic('harmonization_projection_unresolved',
+                            f'Target {raw.get("id", "unknown")}: {error}', path=path or None))
+        if unresolved:
+            operation_status = replace(operation_status,
+                execution=ExecutionStatus.DEGRADED if operation_status.execution is ExecutionStatus.SUCCEEDED else operation_status.execution,
+                completeness=CompletenessStatus.PARTIAL,
+                publication=PublicationDisposition.REVIEW_REQUIRED,
+                terminal_reason='harmonization_projection_unresolved')
         return HarmonizationResult(
             targets=tuple(targets),
             status=operation_status,
         )
+
+    @staticmethod
+    def _source_value(metadata: Any, pointer: str) -> Any:
+        value = metadata
+        for part in pointer[1:].split('/'):
+            part = part.replace('~1', '/').replace('~0', '~')
+            if isinstance(value, list):
+                if not part.isdigit() or (len(part) > 1 and part.startswith('0')):
+                    raise ValueError('invalid source array index')
+                value = value[int(part)]
+            else:
+                value = value[part]
+        return value
 
     @staticmethod
     def _ontology_match(value: Any) -> OntologyMatch | None:
@@ -548,14 +663,27 @@ class AtlasDocumentAdapter:
             result.update(text=publication.abstract, text_source="abstract")
         if publication.review is not None:
             result["agentic_curator"] = {
-                "judgement": publication.review.judgement.value,
+                "judgement": publication.review.judgement.value if publication.review.judgement else None,
                 "confidence": publication.review.confidence,
                 **({"publication_policy": asdict(publication.review.policy)}
                    if publication.review.policy is not None else {}),
-                "reasoning": next((criterion.evidence for criterion in publication.review.criteria
-                                   if criterion.criterion == "thematic_relevance"), None),
+                "reasoning": publication.review.reasoning,
                 "evidences": [dict(item) for item in publication.review.evidence],
+                "criteria": [deepcopy(dict(item)) for item in publication.review.criteria_definitions],
+                "accession_assessments": [deepcopy(dict(item)) for item in publication.review.accession_assessments],
+                "review_revision": publication.review.review_revision,
+                "evidence_contract_version": publication.review.evidence_contract_version,
             }
+            if publication.review.status is not None:
+                review = result['agentic_curator']
+                review['status'] = publication.review.status.to_dict()
+                review['review_status'] = ('failed' if publication.review.status.execution is ExecutionStatus.FAILED
+                    else 'not_run' if publication.review.status.execution is ExecutionStatus.NOT_RUN else 'completed')
+                if publication.review.status.errors:
+                    review['error'] = publication.review.status.errors[0].to_dict()
+            result['agentic_curator']['accessions_to_remove'] = [
+                {key: assessment[key] for key in ('accession', 'reason', 'confidence')}
+                for assessment in publication.review.accession_assessments if assessment['decision'] == 'exclude']
         return result
 
     @staticmethod

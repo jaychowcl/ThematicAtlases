@@ -176,8 +176,10 @@ class PublicationTextReviewer:
                 if accession:
                     if accession not in context["accessions"]:
                         context["accessions"].append(accession)
+                context_coverage = {}
                 metadata = build_miniml_metadata_context(
-                    record.get("accession_metadata")
+                    record.get("accession_metadata"), include_series_context=True,
+                    details_out=context_coverage,
                 )
                 if accession:
                     status = str(record.get("metadata_status") or "pending")
@@ -189,6 +191,7 @@ class PublicationTextReviewer:
                         "accession": accession,
                         "status": status,
                         "context": metadata or "",
+                        "context_coverage": context_coverage,
                     }
                     if metadata_entry not in context["metadata"]:
                         context["metadata"].append(metadata_entry)
@@ -490,6 +493,7 @@ class PublicationTextReviewer:
 
         for record in accessions:
             publications = []
+            unresolved = not record.get(PUBLICATIONS)
             record_accession = self.normalized_accession(
                 record.get("datalink_id", "")
             )
@@ -498,11 +502,15 @@ class PublicationTextReviewer:
                 publication_ref = publication.get(PUBLICATION_TEXT_REF, "")
 
                 if not publication_ref:
+                    publications.append(publication)
+                    unresolved = True
                     continue
 
                 publication_text = publication_texts.get(publication_ref)
 
                 if publication_text is None:
+                    publications.append(publication)
+                    unresolved = True
                     continue
 
                 judgement = self.normalized_review_judgement(
@@ -521,8 +529,9 @@ class PublicationTextReviewer:
                 publications.append(publication)
                 used_refs.add(publication_ref)
 
-            if publications:
-                filtered_accessions.append({**record, PUBLICATIONS: publications})
+            if publications or unresolved:
+                filtered_accessions.append({**record, PUBLICATIONS: publications,
+                    **({'review_resolution': 'publication_context_unavailable'} if unresolved else {})})
 
         filtered_publication_texts = {
             publication_ref: publication_texts[publication_ref]
@@ -583,6 +592,7 @@ class PublicationTextReviewer:
                 removals = []
             result = {
                 "theme": theme,
+                "review_status": "completed",
                 "strategy": str(review.get("strategy", strategy)),
                 "evidences": review.get("evidences", []),
                 "judgement": str(review.get("judgement", "")),
@@ -621,6 +631,7 @@ class PublicationTextReviewer:
 
         result = {
             "theme": theme,
+            "review_status": "completed" if self.normalized_review_judgement({"agentic_curator": judgement_object}) in {"relevant", "not relevant", "unsure"} else "failed",
             "strategy": strategy,
             "evidences": evidences,
             "judgement": str(judgement_object.get("judgement", "")),
