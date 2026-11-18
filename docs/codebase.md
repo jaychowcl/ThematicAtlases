@@ -3003,3 +3003,9 @@ whole-conversion invocations by exact source and MSC run ID, separately from HTT
 attempts and model corrections. Duplicate terminal events are counted explicitly;
 missing identities remain unmeasured. Mirror accessions are not combined to
 invent retry counts. These counters do not create or change retries.
+
+Review agreement compares a decisive reference label with one decisive validated
+pipeline decision. Missing, uncertain, conflicting or reference-ambiguous pairs
+have `agreement: null`; the aggregate rate is null when no pair is comparable.
+Coverage and unresolved counts remain separate. The historical report field
+`assessed` counts reference assessments, not completed pipeline reviews.

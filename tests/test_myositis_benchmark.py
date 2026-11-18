@@ -288,6 +288,8 @@ def test_report_reproduces_saved_evidence_without_network(monkeypatch, tmp_path)
     assert one["conversions"][0]["completeness"] == "partial"
     assert one["completion"] is None
     assert one['conversion_invocations']['observed_invocations'] == 0
+    assert one['review_agreement']['comparable'] == 0
+    assert one['review_agreement']['agreement_rate'] is None
 
 
 def test_conversion_retries_use_source_and_invocation_identity():
@@ -375,6 +377,35 @@ def test_report_counts_uncertain_review_as_unresolved(monkeypatch, tmp_path):
     assert summary["agree"] == 0
     assert summary["unresolved_or_conflicting"] == 1
     assert summary["uncertain"] == 1
+    assert summary['comparable'] == 0
+    assert summary['agreement_rate'] is None
+
+
+def test_agreement_does_not_score_missing_conflicting_or_ambiguous_decisions(monkeypatch, tmp_path):
+    observed = {'GSE1':['relevant'], 'GSE2':['not_relevant'], 'GSE3':['unsure'],
+                'GSE4':['relevant'], 'GSE6':['not_relevant', 'relevant']}
+    class Store:
+        def items(self, stage): return []
+    class Views:
+        store = Store()
+        def discovery(self): return [{'datalink_id':f'GSE{i}'} for i in range(1, 7)]
+        def metadata(self, *, accessions=None): return accessions
+        def review(self, *, accessions=None): return {'accessions':accessions}
+        def resolved_queries(self): return []
+        def publications(self): return []
+    monkeypatch.setattr(pilot, 'views_for', lambda root: Views())
+    monkeypatch.setattr(pilot, 'review_assessments', lambda items: observed)
+    pilot.write_json(tmp_path/'configuration.json', {})
+    pilot.write_json(tmp_path/'references.json', {'assessments':[
+        {'accession':f'GSE{i}', 'label':'unsure' if i == 4 else 'relevant'} for i in range(1, 7)]})
+    report = pilot.build_report(tmp_path)
+    assert [r['agreement'] for r in report['review_comparisons']] == [True, False, None, None, None, None]
+    summary = report['review_agreement']
+    assert summary['comparable'] == 2
+    assert summary['agree'] == summary['disagree'] == 1
+    assert summary['agreement_rate'] == .5
+    assert summary['reference_ambiguous'] == 1
+    assert summary['missing'] == summary['uncertain'] == summary['conflicting'] == 1
 
 
 def test_reconstruction_uses_checkpoints_without_final_atlas_or_network(monkeypatch, tmp_path):

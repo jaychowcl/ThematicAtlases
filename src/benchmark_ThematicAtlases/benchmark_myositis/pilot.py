@@ -755,10 +755,16 @@ def build_report(root):
     review = views.review(accessions=metadata)
     predicted = review_assessments(items["thematic_review"])
     references = read_json(root / "references.json") if (root / "references.json").exists() else {"assessments": []}
-    comparisons = [{"accession": row["accession"], "reference": row["label"],
-                    "observed": predicted.get(row["accession"], []),
-                    "agreement": predicted.get(row["accession"]) == [row["label"]]}
-                   for row in references["assessments"]]
+    comparisons = []
+    decisive = {'relevant', 'not_relevant'}
+    for row in references['assessments']:
+        observed = predicted.get(row['accession'], [])
+        comparable = row['label'] in decisive and len(observed) == 1 and observed[0] in decisive
+        comparisons.append({'accession':row['accession'], 'reference':row['label'],
+                            'observed':observed,
+                            'agreement':observed[0] == row['label'] if comparable else None})
+    comparable_count = sum(row['agreement'] is not None for row in comparisons)
+    agreement_count = sum(row['agreement'] is True for row in comparisons)
     calls = [read_json(p) for p in sorted((root / "model_calls").glob("*.json"))]
     tokens = Counter()
     for call in calls:
@@ -831,7 +837,12 @@ def build_report(root):
             "invocations": [read_json(p) for p in sorted((root / "invocations").glob("*.json"))],
             "checkpoint_status_counts": counts, "review_comparisons": comparisons,
             "conversions": conversions,
-            "review_agreement": {"agree": sum(row["agreement"] for row in comparisons),
+            "review_agreement": {"agree": agreement_count,
+                "disagree": sum(row['agreement'] is False for row in comparisons),
+                "comparable": comparable_count,
+                "agreement_rate": agreement_count / comparable_count if comparable_count else None,
+                "reference_ambiguous": sum(row['reference'] == 'unsure' for row in comparisons),
+                "scope": "Agreement compares decisive reference labels with a single decisive validated pipeline decision. Missing, uncertain and conflicting outcomes are unscored; assessed counts reference assessments, not completed pipeline reviews.",
                 "assessed": len(comparisons),
                 "uncertain": sum(row["observed"] == ["unsure"] for row in comparisons),
                 "missing": sum(not row["observed"] for row in comparisons),

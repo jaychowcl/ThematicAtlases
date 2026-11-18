@@ -484,4 +484,4 @@ Use `--query <keyword>` when the id is unknown.
 
 - [Atlas 1.2 fidelity and independent outcomes](codebase.md#atlas12-reliability): metadata/review/harmonization status, legacy reads, assessments, occurrence projection, aliases, source observations, valid platform references and sample identity.
 
-- [Model diagnostic attribution](codebase.md#model-diagnostic-attribution): publication/accession/target context, call IDs, safe errors, validation evidence, failed review attempts, phase lifecycle logs and whole-conversion versus transport retries.
+- [Model diagnostic attribution](codebase.md#model-diagnostic-attribution): publication/accession/target context, call IDs, safe errors, validation evidence, failed review attempts, unscored ambiguous agreement, phase lifecycle logs and whole-conversion versus transport retries.
