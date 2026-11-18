@@ -2973,3 +2973,17 @@ validation. Validate with `pytest tests/test_atlas_reliability.py
  tests/test_atlas_document_v1.py tests/test_metadata_conversion.py
  tests/test_checkpoint_v2_e2e.py`; intentional additive fields have separate 1.2
 golden fixtures, leaving historical contracts untouched.
+
+
+<a id="model-diagnostic-attribution"></a>
+## Model diagnostic attribution
+
+Review stages attach publication identity and explicit accession lists; harmony
+workers attach the accessions sharing that work item. AC adds the current target
+identity during per-target work. These context-local identifiers join response
+artifacts and validation events, not provider request parameters. Failed review
+checkpoints retain attempt diagnostics; public errors keep their safe envelopes.
+The canonical local DEBUG stream contains sanitized error reasons and stack traces
+linked by correlation ID. Benchmark consumers distinguish transport completion
+from parsing, semantic validation and acceptance. See AC's generation-allowance
+contract and TA's `test_review.py`/`test_system_e2e.py` recovery checks.

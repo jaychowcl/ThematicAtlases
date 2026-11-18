@@ -35,7 +35,7 @@ def safe_error_envelope(
         if retryable
         else RetryCategory.TERMINAL
     )
-    return SafeErrorEnvelope.from_exception(
+    envelope = SafeErrorEnvelope.from_exception(
         error,
         provider=provider,
         location=getattr(request, "url", None),
@@ -48,6 +48,9 @@ def safe_error_envelope(
         stage=stage,
         item_id=item_id,
     )
+    from agentic_curator.runtime.errors import record_error_details
+    record_error_details(error, envelope.to_dict())
+    return envelope
 
 
 def safe_error_mapping(

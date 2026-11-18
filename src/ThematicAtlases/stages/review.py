@@ -1,6 +1,7 @@
 """PublicationReviewStage: a typed operation shared by caller-specific scheduling."""
 from __future__ import annotations
 from dataclasses import dataclass
+from agentic_curator.llm.generation import operation_context
 from typing import Any, TYPE_CHECKING
 from .results import ReviewResult
 if TYPE_CHECKING:
@@ -122,9 +123,8 @@ class PublicationReviewStage:
                     for key, value in review_options.items()
                     if key in signature.parameters
                 }
-            review = reviewer.review_relevancy(
-                **review_options
-            )
+            with operation_context(publication_id=publication_ref, accessions=context.get('accessions', [])):
+                review = reviewer.review_relevancy(**review_options)
         except Exception as error:
             logger.error(
                 "Atlas thematic review failed publication_ref=%s error_type=%s; retaining publication as unreviewed",
@@ -144,6 +144,7 @@ class PublicationReviewStage:
                 "review_status": "failed",
                 "error_type": type(error).__name__,
                 "error": safe_error,
+                "attempts": getattr(error, "attempts", []),
                 "review_input_hash": input_hash,
                 "review_contract_version": REVIEW_CONTRACT_VERSION,
                 "reviewer_identity": reviewer_identity,
