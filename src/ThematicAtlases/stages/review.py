@@ -200,12 +200,15 @@ class PublicationReviewStage:
             metadata_context=coverage_context,
             reviewer_identity=reviewer_identity,
         )
+        accepted = publication_text[AGENTIC_CURATOR].get('review_status') == 'completed'
+        if not accepted:
+            logger.warning('Atlas thematic review returned an unresolved outcome publication_ref=%s', publication_ref)
         if checkpoint_store is not None:
             checkpoint_store.put(
                 "thematic_review",
                 checkpoint_key,
                 index,
-                "available",
+                "available" if accepted else "terminal_error",
                 payload={
                     "text_ref": text_ref,
                     "review": publication_text[AGENTIC_CURATOR],
@@ -219,8 +222,7 @@ class PublicationReviewStage:
             )
         return {
             "publication_text": publication_text,
-            "reviewed": 1,
+            "reviewed": int(accepted),
             "reused": 0,
-            "failed": 0,
+            "failed": int(not accepted),
         }
-

@@ -2987,3 +2987,10 @@ The canonical local DEBUG stream contains sanitized error reasons and stack trac
 linked by correlation ID. Benchmark consumers distinguish transport completion
 from parsing, semantic validation and acceptance. See AC's generation-allowance
 contract and TA's `test_review.py`/`test_system_e2e.py` recovery checks.
+
+Review filter contract 13 recognizes explicit failed/not-run operation statuses
+as unresolved even when a stale judgement is present. Such returned outcomes
+cannot become available checkpoints or prune associations. Earlier filter
+identities are incompatible and must be re-evaluated; historical artifacts are
+not rewritten. `test_atlas_reliability.py` covers both exception failures and
+returned failed payloads.

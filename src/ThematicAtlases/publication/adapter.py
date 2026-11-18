@@ -448,8 +448,9 @@ class AtlasDocumentAdapter:
         normalized = "_".join(
             str(value.get("judgement") or "").lower().replace("-", " ").split()
         )
-        failed = value.get('review_status') == 'failed'
-        not_run = value.get('review_status') in {'not_run', 'unreviewed'}
+        status = OperationStatusV2.from_dict(value['status']) if isinstance(value.get('status'), Mapping) else None
+        failed = value.get('review_status') == 'failed' or (status is not None and status.execution is ExecutionStatus.FAILED)
+        not_run = value.get('review_status') in {'not_run', 'unreviewed'} or (status is not None and status.execution is ExecutionStatus.NOT_RUN)
         if normalized not in {item.value for item in Judgement} and not (failed or not_run):
             return None
         confidence = self._optional_text(value.get("confidence"))
@@ -476,10 +477,7 @@ class AtlasDocumentAdapter:
         evidence = []
         for item in raw_evidence:
             evidence.append(dict(item) if isinstance(item, Mapping) else {"text": str(item)})
-        status = None
-        if isinstance(value.get('status'), Mapping):
-            status = OperationStatusV2.from_dict(value['status'])
-        elif failed or not_run or value.get('review_status') == 'completed':
+        if status is None and (failed or not_run or value.get('review_status') == 'completed'):
             errors = ()
             if isinstance(value.get('error'), Mapping):
                 import hashlib

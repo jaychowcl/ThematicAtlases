@@ -123,7 +123,7 @@ def test_changed_limit_invalidates_injected_reviewer_identity(declared):
     after = PublicationTextReviewer._reviewer_identity(reviewer)
     assert before['max_review_criteria'] == 12
     assert after['max_review_criteria'] == 17
-    assert after['filter_contract_version'] == 12
+    assert after['filter_contract_version'] == 13
 
 
 def test_historical_policy_is_readable_but_does_not_change_filtering():

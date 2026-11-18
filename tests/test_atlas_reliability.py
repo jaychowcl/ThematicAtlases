@@ -95,6 +95,51 @@ def test_failed_review_preserves_failure_without_stale_assessment(old_judgement)
     AtlasV1Reader().from_mapping(document.to_mapping())
 
 
+def test_explicit_failed_operation_clears_stale_review_even_without_legacy_marker():
+    status = {**SUCCESS_STATUS, 'execution':'failed', 'completeness':'empty',
+              'confidence':'not_assessed', 'validation':'invalid', 'publication':'review_required',
+              'terminal_reason':'review_failed'}
+    document = assemble({}, review={'status':status, 'judgement':'relevant', 'confidence':'high'})
+    review = document.publications[0].review
+    assert review.status.execution.value == 'failed'
+    assert review.judgement is None and review.confidence is None
+
+
+@pytest.mark.parametrize('marker', [{'review_status':'failed'}, {'status':{'execution':'failed'}},
+                                  {'status':{'execution':'not_run'}}])
+def test_failed_or_unrun_review_cannot_be_normalized_into_exclusion(marker):
+    reviewer = PublicationTextReviewer()
+    raw = {**marker, 'judgement':'not_relevant', 'confidence':'high',
+           'accessions_to_remove':[{'accession':'GSE1'}]}
+    assert reviewer.normalized_review_judgement({'agentic_curator':raw}) == ''
+    assert reviewer.removed_accessions({'agentic_curator':raw}) == set()
+    result = reviewer.agentic_curator_review('IBM', raw)
+    assert result['review_status'] != 'completed'
+    assert result.get('judgement') is None and result.get('confidence') is None
+
+
+def test_returned_failed_review_is_not_an_available_checkpoint(tmp_path):
+    from ThematicAtlases.checkpoint import CheckpointStore
+    store = CheckpointStore(tmp_path/'checkpoint.sqlite3')
+    class Reviewer:
+        def review_relevancy(self, **kwargs):
+            return {'review_status':'failed', 'judgement':'not_relevant', 'confidence':'high'}
+    outcome = PublicationTextReviewer()._review_checkpoint_item(publication_ref='p',
+        publication_text={'text':'muscle biopsy'}, context={}, theme='IBM', reviewer=Reviewer(),
+        checkpoint_store=store, index=0, input_hash='input', identity_hash='identity',
+        strategy='direct', reviewer_identity={}, criteria=[])
+    assert outcome['failed'] == 1 and outcome['reviewed'] == 0
+    assert store.items('thematic_review')[0]['status'] == 'terminal_error'
+
+
+def test_review_checkpoint_context_preserves_omission_counts():
+    coverage = {'truncated':True, 'omitted_entries':3, 'max_chars':2000}
+    context = PublicationTextReviewer._metadata_context({'accessions':['GSE1'],
+        'metadata_statuses':{'GSE1':'available'}, 'metadata':[{'accession':'GSE1',
+        'status':'available', 'context':'muscle', 'context_coverage':coverage}]})
+    assert context['context_coverage'] == [{'accession':'GSE1', **coverage}]
+
+
 def test_complete_native_review_keeps_assessments_and_reasoning_separate():
     review = {'judgement': 'relevant', 'confidence': 'high', 'reasoning': 'Interpretation.',
               'criteria': [{'id': 'tissue', 'description': 'Skeletal muscle.'}],

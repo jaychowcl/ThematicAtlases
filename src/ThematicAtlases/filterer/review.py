@@ -25,7 +25,7 @@ REVIEW_FILTERS = {
     "not_relevant_and_unsure",
 }
 REVIEW_STRATEGIES = {"direct"}
-REVIEW_CONTRACT_VERSION = 12
+REVIEW_CONTRACT_VERSION = 13
 _CRITERION_ID_PATTERN = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 
 logger = logging.getLogger(__name__)
@@ -554,7 +554,7 @@ class PublicationTextReviewer:
         agentic_curator = publication_text.get(AGENTIC_CURATOR, {})
         if not isinstance(agentic_curator, dict):
             return set()
-        if agentic_curator.get("review_status") == "failed":
+        if self._review_unaccepted(agentic_curator):
             return set()
         removals = agentic_curator.get("accessions_to_remove", [])
         if not isinstance(removals, list):
@@ -583,6 +583,15 @@ class PublicationTextReviewer:
         metadata_context: dict | None = None,
         reviewer_identity: dict | None = None,
     ) -> dict:
+        if self._review_unaccepted(review):
+            status = review.get('status')
+            not_run = review.get('review_status') in {'not_run', 'unreviewed'} or (isinstance(status, dict) and status.get('execution') == 'not_run')
+            return {**review, 'theme':theme, 'strategy':strategy,
+                'review_status':'not_run' if not_run else 'failed',
+                'judgement':None, 'confidence':None, 'accessions_to_remove':[], 'accession_assessments':[],
+                'raw_review':review, 'review_input_hash':review_input_hash,
+                'review_contract_version':REVIEW_CONTRACT_VERSION, 'reviewer_identity':reviewer_identity or {},
+                'metadata_context':metadata_context}
         direct_judgement = " ".join(
             str(review.get("judgement", "")).lower().replace("_", " ").split()
         )
@@ -722,6 +731,10 @@ class PublicationTextReviewer:
             "used_accessions": [accession for accession in accessions if accession in used],
             "not_used_accessions": [accession for accession in accessions if accession not in used],
             "statuses": {accession: statuses.get(accession, "pending") for accession in accessions},
+            **({'context_coverage': [
+                {'accession':item.get('accession'), **item['context_coverage']}
+                for item in context.get('metadata', []) if item.get('context_coverage')]}
+               if any(item.get('context_coverage') for item in context.get('metadata', [])) else {}),
         }
 
     def json_object(self, value) -> dict:
@@ -754,12 +767,18 @@ class PublicationTextReviewer:
         if not isinstance(agentic_curator, dict):
             return ""
 
-        if agentic_curator.get("review_status") == "failed":
+        if self._review_unaccepted(agentic_curator):
             return ""
 
         return " ".join(
             str(agentic_curator.get("judgement", "")).lower().replace("_", " ").split()
         )
+
+    @staticmethod
+    def _review_unaccepted(review: dict) -> bool:
+        status = review.get('status')
+        return review.get('review_status') in {'failed', 'not_run', 'unreviewed'} or (
+            isinstance(status, dict) and status.get('execution') in {'failed', 'not_run'})
 
     def _reviewer(self, *, max_review_criteria=12):
         validate_max_review_criteria(max_review_criteria)
