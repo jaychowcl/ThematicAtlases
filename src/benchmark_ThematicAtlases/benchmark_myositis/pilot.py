@@ -263,7 +263,23 @@ def cache_only_store_class():
             if path is None:
                 raise RuntimeError(f"cache-only pilot requires prepared semantic index: {ontology_id}")
             return path
+
+        def _ensure_fts_framework(self, ontology_id):
+            if ontology_id not in getattr(self, '_benchmark_verified_fts', set()):
+                raise RuntimeError(f'cache-only pilot requires prepared full-text index: {ontology_id}')
     return CachedOntoStore
+
+
+def require_full_text_indexes(store):
+    """Verify complete prepared FTS coverage; never trigger AC's lazy builder."""
+    with sqlite3.connect(f'file:{store.sqlite_path}?mode=ro', uri=True) as connection:
+        terms = dict(connection.execute('SELECT ontology_id, COUNT(*) FROM terms GROUP BY ontology_id'))
+        indexed = dict(connection.execute('SELECT ontology_id, COUNT(*) FROM term_search GROUP BY ontology_id'))
+    for name in store.ontology_frameworks:
+        if terms.get(name, 0) < 1 or indexed.get(name) != terms[name]:
+            raise RuntimeError(f'cache-only pilot requires compatible full-text index: {name}')
+    store._benchmark_verified_fts = set(store.ontology_frameworks)
+    return {name:indexed[name] for name in sorted(store.ontology_frameworks)}
 
 
 def make_store(root, models):
@@ -305,11 +321,12 @@ def make_store(root, models):
     if set(store.ontology_frameworks) != set(frameworks):
         raise ValueError("unexpected ontology framework")
     readiness = {}
+    full_text_counts = require_full_text_indexes(store)
     for name in frameworks:
         path = store.complete_index_path(name)
         if store.local_index_status(name) != "ready" or path is None:
             raise RuntimeError(f"missing or incompatible prepared index: {name}")
-        readiness[name] = store.index_details(name, path)
+        readiness[name] = {**store.index_details(name, path), 'full_text_index_rows':full_text_counts[name]}
     return store, readiness
 
 

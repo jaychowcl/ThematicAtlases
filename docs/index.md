@@ -478,7 +478,7 @@ Use `--query <keyword>` when the id is unknown.
   title: [Curation policy and Atlas 1.1](codebase.md#curation-policy-v11)
   anchor: curation-policy-v11
   purpose: Existing filtering, historical policy transport, criterion limits and checkpoint invalidation.
-  keywords: max_review_criteria, MAX_CRITERIA, review contract 12, historical publication_policy, confidence, Atlas 1.1, MINiML 3.1, egress
+  keywords: max_review_criteria, MAX_CRITERIA, review contract 13, historical publication_policy, confidence, Atlas 1.2, MINiML 3.1, egress
 
 - [MSC 9 metadata pipeline](codebase.md#msc9-metadata-pipeline): typed preparation/runtime options, canonical converter, independent expansion, partial outcomes, consumer migration and preserved checkpoints.
 

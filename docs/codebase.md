@@ -2877,7 +2877,7 @@ Consolidation decision, 2026-11-16: retain existing publication filtering while
 adding schema transport and configurable criterion limits. TA configures a fresh
 AC reviewer through its existing `MAX_CRITERIA` override; the AC constructor and
 prompts remain unchanged. Injected reviewers must declare the same effective cap.
-The cap, reviewer identity and review contract 12 invalidate incompatible cached
+The cap, reviewer identity and review contract 13 invalidate incompatible cached
 criteria and reviews. `Atlas.collect_datasets`, `Atlas.create_atlas` and their CLI
 commands expose `max_review_criteria` / `--max-review-criteria` (default 12).
 Positive integer limits are maxima, not requested counts. Manifests, resumes,

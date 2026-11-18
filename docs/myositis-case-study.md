@@ -533,6 +533,9 @@ all installed distribution records, imports, dependency health, exact revisions,
 dirty-file hashes, effective generation settings and independent cache contents.
 Live invocations reject incompatible runtime identity. Cached ontology indexes
 must already be compatible; OLS and rebuilding remain disabled.
+This includes full-text search indexes: preflight reconciles their row counts
+with source terms, and the cache-only store blocks AC's otherwise lazy FTS
+builder. A missing or incomplete FTS index is an explicit preflight failure.
 
 The original reference assessments and seal are reused byte-for-byte with a
 separate provenance disclosure: the agent has seen the old pipeline decisions,

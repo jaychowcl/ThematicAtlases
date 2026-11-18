@@ -126,6 +126,41 @@ def test_cached_store_refuses_download_and_missing_indexes():
             operation()
 
 
+def test_cache_only_lookup_cannot_build_missing_full_text_index():
+    from contextlib import contextmanager
+    from threading import RLock
+    from types import SimpleNamespace
+    store = object.__new__(pilot.cache_only_store_class())
+    store._fts_ready_lock = RLock()
+    store._fts_ready_frameworks = set()
+    store._fts_framework_has_rows = lambda connection, name: False
+    @contextmanager
+    def connection():
+        yield SimpleNamespace(execute=lambda *args: [], commit=lambda: None)
+    store._sqlite_connection = connection
+    with pytest.raises(RuntimeError, match='cache-only.*full-text'):
+        store._ensure_fts_framework('uberon')
+
+
+@pytest.mark.parametrize('indexed,ready', [(0,False), (1,False), (2,True), (3,False)])
+def test_full_text_preflight_requires_complete_matching_coverage(tmp_path, indexed, ready):
+    import sqlite3
+    from types import SimpleNamespace
+    path = tmp_path/'ontology.sqlite3'
+    with sqlite3.connect(path) as connection:
+        connection.execute('CREATE TABLE terms(ontology_id TEXT)')
+        connection.execute('CREATE TABLE term_search(ontology_id TEXT)')
+        connection.executemany('INSERT INTO terms VALUES (?)',[('uberon',)]*2)
+        connection.executemany('INSERT INTO term_search VALUES (?)',[('uberon',)]*indexed)
+    store=SimpleNamespace(sqlite_path=path,ontology_frameworks={'uberon':{}})
+    if ready:
+        assert pilot.require_full_text_indexes(store) == {'uberon':2}
+        assert store._benchmark_verified_fts == {'uberon'}
+    else:
+        with pytest.raises(RuntimeError,match='compatible full-text'):
+            pilot.require_full_text_indexes(store)
+
+
 def test_cached_index_preserves_the_database_path_return_contract(tmp_path):
     store = object.__new__(pilot.cache_only_store_class())
     store.local_index_status = lambda name: "ready"
