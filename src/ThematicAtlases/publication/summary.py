@@ -186,7 +186,9 @@ def _platforms(metadata: dict) -> dict[str, set[str]]:
         platforms = [platforms]
     for platform in platforms if isinstance(platforms, list) else []:
         if isinstance(platform, dict):
-            result[str(platform.get("iid") or platform.get("id") or "")] = set(_raw_field_values(platform, "technology"))
+            key = str(platform.get("iid") or platform.get("id") or "")
+            if key.strip():
+                result[key] = set(_raw_field_values(platform, "technology"))
     return result
 
 
@@ -197,7 +199,8 @@ def _sample_platforms(sample: dict, platforms: dict[str, set[str]]) -> set[str]:
     result = set()
     for ref in refs if isinstance(refs, list) else []:
         key = str(ref.get("ref") or "") if isinstance(ref, dict) else str(ref)
-        result.update(platforms.get(key, set()))
+        if key.strip():
+            result.update(platforms.get(key, set()))
     return result
 
 

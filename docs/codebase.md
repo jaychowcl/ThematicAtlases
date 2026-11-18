@@ -2964,7 +2964,9 @@ completeness and validation. Conflicting alternatives remain collection evidence
 fields from incompatible variants are not blended. Parent/subseries relations are
 not aliases. Scientific summaries traverse all packages, separate raw observations
 from harmonized characteristics, require valid platform references, and report
-rows, namespace-qualified sample identifiers and overlap. Donors remain unknown.
+rows, namespace-qualified sample identifiers and overlap. Missing or blank
+platform identifiers and references cannot form an association; the source values
+remain unchanged and technology stays unknown. Donors remain unknown.
 
 The context builder now includes bounded summary/design fields and reports
 omissions. Optional provider failures preserve valid partial metadata and their

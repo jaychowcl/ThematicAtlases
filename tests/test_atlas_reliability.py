@@ -191,6 +191,18 @@ def test_invalid_or_absent_platform_reference_stays_unknown(ref):
     assert _sample_platforms({'platform_ref': ref}, {'GPL1': {'RNA-seq'}}) == set()
 
 
+@pytest.mark.parametrize('identifier', [None, '', '  '])
+def test_blank_platform_identity_cannot_create_a_sample_association(identifier):
+    source = {'platform': [{'iid': identifier, 'technology': 'RNA-seq'}],
+              'sample': [{'iid': 'GSM1', 'platform_ref': {'ref': identifier}}]}
+    before = deepcopy(source)
+    profile = _scientific_profile([{'datalink_id': 'GSE1',
+        'metadata_repository': 'geo', 'accession_metadata': source}])
+    assert profile['platform_technologies'] == {}
+    assert profile['unknown_samples']['platform_technologies'] == 1
+    assert source == before
+
+
 def test_alias_components_preserve_complete_payload_and_close_bridges():
     partial = {'datalink_id': 'GSE1', 'metadata_status': 'partial',
                'accession_metadata': {'series': {'accession': ['GSE1']}, 'sample': []}}
