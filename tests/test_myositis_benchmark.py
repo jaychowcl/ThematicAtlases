@@ -506,7 +506,7 @@ def test_sample_identifiers_include_namespace_and_package_list_shape():
         for name, repository in [('GSE1', 'geo'), ('E-MTAB-1', 'arrayexpress')]]
     result = pilot.sample_inventory(records)
     assert result['sample_rows'] == result['distinct_sample_identifiers'] == 2
-    assert result['by_accession']['GSE1']['identifiers'] == ['geo:S1']
+    assert result['by_accession']['GSE1']['identifiers'] == ['geo:GSE1:S1']
 
 
 def test_projection_report_reconciles_occurrences_with_explicit_unresolved():

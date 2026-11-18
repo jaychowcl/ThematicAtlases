@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from pathlib import Path
+import re
+from urllib.parse import quote
 
 from meta_standards_converter.miniml import iter_harmonized_values
 
@@ -88,6 +90,7 @@ def _scientific_profile(accessions: list[dict]) -> dict:
     harmonized: dict[str, Counter] = defaultdict(Counter)
     identifiers = Counter()
     missing_identifiers = 0
+    unresolved_identifiers = 0
     samples_total = 0
 
     packages = ((accession, package) for accession in accessions
@@ -103,9 +106,11 @@ def _scientific_profile(accessions: list[dict]) -> dict:
             if not isinstance(sample, dict):
                 continue
             samples_total += 1
-            identifier = sample_identity(sample, accession)
+            identifier = sample_identity(sample, accession, package=metadata)
             if identifier:
                 identifiers[identifier] += 1
+            elif str(sample.get('iid') or '').strip():
+                unresolved_identifiers += 1
             else:
                 missing_identifiers += 1
             values = {name: set() for name in counts}
@@ -143,8 +148,9 @@ def _scientific_profile(accessions: list[dict]) -> dict:
         "samples_total": samples_total,
         "distinct_sample_identifiers": len(identifiers),
         "sample_rows_without_identifiers": missing_identifiers,
+        "sample_rows_with_unresolved_identity": unresolved_identifiers,
         "sample_identifier_overlap": dict(sorted((key, count) for key, count in identifiers.items() if count > 1)),
-        "sample_identifier_unit": "namespace-qualified repository sample identifier; overlap counts row occurrences",
+        "sample_identifier_unit": "global repository accession or study-qualified local sample identifier; overlap counts row occurrences",
         "biological_donors": None,
         "profile_value_basis": "source observations; derived characteristics reported separately",
         **{name: dict(sorted(counter.items())) for name, counter in counts.items()},
@@ -167,16 +173,40 @@ def metadata_packages(metadata):
     return [item for item in metadata if isinstance(item, dict)] if isinstance(metadata, list) else []
 
 
-def sample_identity(sample, accession):
-    """Qualify source sample identifiers without inferring biological donors."""
+def sample_identity(sample, accession, *, package=None):
+    """Resolve global accessions or scope source-local names to their study.
+
+    This derived identity never changes the source iid or asserts donor identity.
+    Names without an attributable study remain unresolved.
+    """
     identifier = str(sample.get('iid') or '').strip()
     if not identifier:
         return None
     upper = identifier.upper()
-    namespace = ('geo' if upper.startswith('GSM') else 'biosample' if upper.startswith(('SAMN', 'SAMEA', 'SAMD'))
-                 else 'insdc-sample' if upper.startswith(('ERS', 'SRS', 'DRS'))
-                 else accession.get('accession_repository') or accession.get('metadata_repository') or 'unknown')
-    return f'{namespace}:{identifier}'
+    for namespace, pattern in (('geo', r'GSM[0-9]+'),
+            ('biosample', r'(?:SAMN|SAMEA|SAMD)[0-9]+'),
+            ('insdc-sample', r'(?:ERS|SRS|DRS)[0-9]+')):
+        if re.fullmatch(pattern, upper):
+            return f'{namespace}:{upper}'
+    series = (package or {}).get('series') or {}
+    study = series.get('iid') if isinstance(series, dict) else None
+    if not str(study or '').strip() and isinstance(series, dict):
+        declarations = series.get('accession') or []
+        if not isinstance(declarations, list):
+            declarations = [declarations]
+        study = next((value for item in declarations
+                      if (value := item.get('value') if isinstance(item, dict) else item)
+                      and str(value).strip()), None)
+    study = str(study or accession.get('datalink_id') or '').strip()
+    if not study:
+        return None
+    from ThematicAtlases.repository_capabilities import RepositoryCapabilityRegistry
+    try:
+        namespace = RepositoryCapabilityRegistry().for_accession(study).repository_id
+        study = study.upper()
+    except ValueError:
+        namespace = str(accession.get('accession_repository') or accession.get('metadata_repository') or 'unknown')
+    return ':'.join(quote(part, safe='') for part in (namespace, study, identifier))
 
 
 def _platforms(metadata: dict) -> dict[str, set[str]]:

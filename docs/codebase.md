@@ -2947,6 +2947,14 @@ therefore does not make an ArrayExpress accession ineligible.
 `AtlasDocumentAdapter` retains review reasoning separately from evidence,
 criterion definitions, AC accession assessments and contract revisions. Failed
 reviews clear accepted judgement/confidence consistently and retain safe errors.
+Native-to-legacy transport preserves every stored review criterion and its
+evidence separately from AC criterion definitions. Explicit Atlas 1.2 reasoning,
+including an empty string, takes precedence; when it is absent, the existing
+`thematic_relevance` criterion text supplies the historical reasoning. No text
+is inferred from other evidence. Repeated native/legacy round trips retain the
+text and unknown historical status; MSC's strict reader accepts the resulting
+1.2 document. `tests/test_merge_review_fidelity.py` exercises all three input
+versions without changing their source metadata or the public document schema.
 Only validated exclusions remove associations under `not_relevant`; unavailable
 text, failed decisions and uncertainty remain retained. Mixed cohorts and their
 comparators are preserved; sample-level eligibility is not inferred.
@@ -2964,7 +2972,17 @@ completeness and validation. Conflicting alternatives remain collection evidence
 fields from incompatible variants are not blended. Parent/subseries relations are
 not aliases. Scientific summaries traverse all packages, separate raw observations
 from harmonized characteristics, require valid platform references, and report
-rows, namespace-qualified sample identifiers and overlap. Missing or blank
+rows, namespace-qualified sample identifiers and overlap. `sample_identity` is
+shared with the benchmark inventory: only complete GSM, BioSample and INSDC
+sample accession formats resolve globally. Other names are qualified by their
+package's declared study (falling back to the dataset accession) and repository;
+identifier components are escaped so embedded separators cannot collide. Names
+without a study remain unresolved, separately from missing sample identifiers.
+Source identifiers remain unchanged. Repeated rows contribute row overlap in
+summaries; benchmark overlap counts distinct accession records sharing an
+identity, not repeated rows within one accession. The benchmark's empty
+`by_accession` key groups unattributed rows for reporting and never supplies a
+study identity. Missing or blank
 platform identifiers and references cannot form an association; the source values
 remain unchanged and technology stays unknown. Donors remain unknown.
 
@@ -2973,7 +2991,7 @@ omissions. Optional provider failures preserve valid partial metadata and their
 safe errors. No declarations or source values are manufactured to bypass MSC
 validation. Validate with `pytest tests/test_atlas_reliability.py
  tests/test_atlas_document_v1.py tests/test_metadata_conversion.py
- tests/test_checkpoint_v2_e2e.py`; intentional additive fields have separate 1.2
+ tests/test_checkpoint_v2_e2e.py tests/test_merge_review_fidelity.py`; intentional additive fields have separate 1.2
 golden fixtures, leaving historical contracts untouched.
 
 

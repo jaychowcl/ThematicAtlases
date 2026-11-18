@@ -629,21 +629,35 @@ def sample_inventory(records):
     from ThematicAtlases.publication.summary import metadata_packages, sample_identity
     counts, all_ids, occurrences = {}, set(), Counter()
     for record in records:
-        samples = [sample for package in metadata_packages(record.get('accession_metadata'))
-                   for sample in package.get('sample', []) if isinstance(sample, dict)]
-        identifiers = [identity for sample in samples if (identity := sample_identity(sample, record))]
-        accession = record.get('datalink_id')
-        counts[accession] = {'rows': len(samples), 'distinct_identifiers': len(set(identifiers)),
-            'missing_identifiers': len(samples)-len(identifiers), 'identifiers': sorted(set(identifiers))}
+        samples = []
+        for package in metadata_packages(record.get('accession_metadata')):
+            rows = package.get('sample') or []
+            if isinstance(rows, dict):
+                rows = [rows]
+            samples.extend((sample, package) for sample in rows if isinstance(sample, dict))
+        identifiers = [identity for sample, package in samples
+                       if (identity := sample_identity(sample, record, package=package))]
+        missing = sum(not str(sample.get('iid') or '').strip() for sample, _ in samples)
+        # The empty key is an unattributed reporting bucket, not a study ID.
+        accession = record.get('datalink_id') or ''
+        row = counts.setdefault(accession, {'rows': 0, 'distinct_identifiers': 0,
+            'missing_identifiers': 0, 'unresolved_identities': 0, 'identifiers': []})
+        row['rows'] += len(samples)
+        row['missing_identifiers'] += missing
+        row['unresolved_identities'] += len(samples)-missing-len(identifiers)
+        row['identifiers'] = sorted(set(row['identifiers']) | set(identifiers))
+        row['distinct_identifiers'] = len(row['identifiers'])
         all_ids.update(identifiers)
-        occurrences.update(set(identifiers))
+    for row in counts.values():
+        occurrences.update(row['identifiers'])
     return {'by_accession': counts, 'sample_rows': sum(row['rows'] for row in counts.values()),
             'rows_without_sample_identifier': sum(row['missing_identifiers'] for row in counts.values()),
+            'rows_with_unresolved_sample_identity': sum(row['unresolved_identities'] for row in counts.values()),
             'distinct_sample_identifiers': len(all_ids),
             'identifiers_shared_between_accessions': sum(n > 1 for n in occurrences.values()),
             'sample_identifier_overlap': {key: n for key,n in sorted(occurrences.items()) if n>1},
             'biological_donors': None, 'unsupported_sample_eligibility': None,
-            'unit': 'namespace-qualified repository sample identifier, not independently verified biological donor'}
+            'unit': 'global repository accession or study-qualified local sample identifier, not independently verified biological donor'}
 
 
 def relationship_inventory(records):

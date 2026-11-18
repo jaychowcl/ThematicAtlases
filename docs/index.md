@@ -485,6 +485,8 @@ Use `--query <keyword>` when the id is unknown.
 
 - [MSC 9 metadata pipeline](codebase.md#msc9-metadata-pipeline): typed preparation/runtime options, canonical converter, independent expansion, partial outcomes, consumer migration and preserved checkpoints.
 
-- [Atlas 1.2 fidelity and independent outcomes](codebase.md#atlas12-reliability): metadata/review/harmonization status, legacy reads, assessments, occurrence projection, aliases, source observations, valid platform references and sample identity.
+- [Atlas 1.2 fidelity and independent outcomes](codebase.md#atlas12-reliability): metadata/review/harmonization status, legacy review-text round trips, criterion evidence, assessments, occurrence projection, aliases, source observations, valid platform references, global accessions, study-qualified sample names and unresolved identity counts.
+
+- [Myositis merge-review repairs](myositis-case-study.md#merge-review-repairs): historical review fidelity, study-scoped sample inventory, diagnostic sink failures, offline compatibility verification and preserved benchmark execution revisions.
 
 - [Model diagnostic attribution](codebase.md#model-diagnostic-attribution): publication/accession/target context, call IDs, safe errors, validation evidence, failed review attempts, unscored ambiguous agreement, phase lifecycle logs and whole-conversion versus transport retries.

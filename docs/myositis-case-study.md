@@ -816,3 +816,62 @@ reconstruction and occurrence reconciliation are validated in the separate repla
 The final manifest hashes runtime evidence; the independent ontology inventory
 hashes large cache files separately. Historical artifacts and shared cache contents
 are preserved.
+
+<a id="merge-review-repairs"></a>
+## Merge-review repair verification
+
+The follow-up repair keeps native Atlas 1.2 and preserves stored review criteria
+through the native/legacy bridge. Historical `thematic_relevance` text supplies
+reasoning only when explicit 1.2 reasoning is absent; unknown text remains
+unknown. The [fidelity contract](codebase.md#atlas12-reliability) owns the behavior
+and regression locations.
+
+Scientific summaries and benchmark inventories now share complete-format global
+sample accession matching and study qualification for local names, including
+package-level studies. Repeated rows remain rows, shared global accessions remain
+overlap, and unattributed local names remain unresolved. These are derived
+reporting identities; source sample identifiers and donor uncertainty are
+unchanged. Historical numbers above describe their original reporting revision;
+fresh repair verification is kept separately in
+[merge-review-fixes-20261118](../../merge-review-fixes-20261118/).
+
+AC's existing event emitter isolates ordinary JSONL and logging sink failures,
+attempts both sinks and counts their failures in memory. Successful validation,
+bounded correction attempts and original safe errors survive failed diagnostics.
+Async/futures cancellation, provider-policy interruption and process exit still
+propagate. AC's existing generation-budget sections now describe the central
+allowance and separate thinking configuration consistently.
+
+Validation is offline and does not restart the paused live run. The new TA
+regressions cover historical 1.0/1.1 reads, explicit 1.2 reasoning, absent text,
+repeated TA/MSC round trips, local/global/misleading sample IDs, package studies,
+unattributed rows and deterministic inventories. AC regressions exercise both
+sinks through successful, corrected and exhausted responses plus cancellation.
+Historical waivers and live-test skips remain distinct from passed checks.
+
+The full offline suites pass **947 TA tests (4 skipped)** and **770 AC tests
+(8 skipped)**. Focused MSC reader, transport, stream-recovery and serialization
+checks pass **85 tests plus 3 subtests**; **68 GSK consumer/contract/documentation
+checks** pass before source-pin acceptance. The fresh evidence directory retains
+the expected-failing regressions and final suite logs, including the corrected
+authors-header check. Local package builds use the existing environment with
+dependency fetching disabled; no benchmark execution revision is rewritten.
+
+Frozen verification exercises every saved review through three native/legacy
+round trips and MSC strict reading, using disposable contract slices with
+metadata bodies omitted. All five historical review texts survive; the five
+reviews in the previously sealed 1.2 replay already lacked that text and remain
+unknown. This check does not reconstruct missing evidence or publish an atlas
+from those slices. All original sample rows are inventoried separately: summary
+and benchmark agree on **6,437 rows / 3,461 identifiers** for the historical
+atlas and **6,460 rows / 3,484 identifiers** for the paused candidates, with
+**2,976 identifiers shared between accessions**. Source metadata hashes remain
+unchanged.
+
+An additional whole-payload round-trip attempt was stopped after **614 seconds**
+while repeatedly canonicalizing unchanged metadata. Its interruption and timing
+are retained, not counted as a passed check or a historical waiver. The affected
+frozen review/identity checks took **6.8 seconds** for the historical artifact
+and **13.9 seconds** for the 1.2 artifact. These are repair-validation timings,
+separate from benchmark execution; the full offline suites and fixture-based
+native contract checks above remain the compatibility gates.

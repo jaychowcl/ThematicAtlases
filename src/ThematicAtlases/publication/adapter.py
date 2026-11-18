@@ -462,13 +462,23 @@ class AtlasDocumentAdapter:
             Judgement.NOT_RELEVANT.value: False,
             Judgement.UNSURE.value: None,
         }.get(normalized) if not (failed or not_run) else None
-        reasoning = self._optional_text(value.get("reasoning"))
+        reasoning = value.get("reasoning")
+        if not isinstance(reasoning, str):
+            reasoning = None
         criterion = ReviewCriterion(
             criterion="thematic_relevance",
             passed=passed,
             confidence=confidence,
             evidence=None,
         )
+        # Internal native-to-legacy transport keeps stored criterion evidence
+        # separate from AC's criterion definitions and model reasoning.
+        if 'native_review_criteria' in value:
+            criteria = tuple(ReviewCriterion(**item) for item in value['native_review_criteria'])
+        else:
+            criteria = (criterion,)
+        if failed or not_run:
+            criteria = tuple(replace(item, passed=None, confidence=None) for item in criteria)
         raw_evidence = value.get("evidences", []) or []
         if isinstance(raw_evidence, Mapping):
             raw_evidence = raw_evidence.get("evidences", [])
@@ -497,7 +507,7 @@ class AtlasDocumentAdapter:
             judgement=None if failed or not_run else Judgement(normalized),
             confidence=confidence,
             policy=PublicationPolicy(**policy) if policy is not None and not (failed or not_run) else None,
-            criteria=(criterion,),
+            criteria=criteria,
             evidence=tuple(evidence),
             status=status,
             reasoning=reasoning,
@@ -660,12 +670,17 @@ class AtlasDocumentAdapter:
         if publication.abstract:
             result.update(text=publication.abstract, text_source="abstract")
         if publication.review is not None:
+            reasoning = publication.review.reasoning
+            if reasoning is None:
+                reasoning = next((item.evidence for item in publication.review.criteria
+                                  if item.criterion == 'thematic_relevance' and item.evidence is not None), None)
             result["agentic_curator"] = {
                 "judgement": publication.review.judgement.value if publication.review.judgement else None,
                 "confidence": publication.review.confidence,
                 **({"publication_policy": asdict(publication.review.policy)}
                    if publication.review.policy is not None else {}),
-                "reasoning": publication.review.reasoning,
+                "reasoning": reasoning,
+                "native_review_criteria": [asdict(item) for item in publication.review.criteria],
                 "evidences": [dict(item) for item in publication.review.evidence],
                 "criteria": [deepcopy(dict(item)) for item in publication.review.criteria_definitions],
                 "accession_assessments": [deepcopy(dict(item)) for item in publication.review.accession_assessments],
