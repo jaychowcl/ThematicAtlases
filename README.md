@@ -127,7 +127,7 @@ shape (nested fields are abbreviated here):
 
 ```json
 {
-  "schema_version": "1.0",
+  "schema_version": "1.2",
   "atlas": {"atlas_id": "...", "title": "...", "theme": "..."},
   "run": {"run_id": "...", "created_at": "...", "config": {}, "status": "complete"},
   "datasets": [],

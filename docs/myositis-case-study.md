@@ -607,7 +607,9 @@ the evidence root. Historical validation waivers remain waived.
 Before launch, focused checks passed for Atlas/MSC contracts (87), TA recovery and
 reporting (131), AC's full suite (744 passed, 8 skipped), MSC provider/recovery
 contracts (81), pool/stream ownership (26), and serialization fidelity (51).
-The benchmark test set continues to grow as reporting boundaries are checked.
+Final benchmark, routing and packaging checks passed 80 tests; GSK's consumer
+suite passed 561 tests with only its two source-pin gates held for acceptance.
+Review contract 13 and its consumers passed a further 157 focused checks.
 Earlier stale README and hard-coded source-pin assertions are recorded separately
 from implementation failures. Final pins are accepted only after consumer tests.
 Execution revisions and live measurements will be frozen before provider work;
