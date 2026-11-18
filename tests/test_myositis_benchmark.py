@@ -7,6 +7,47 @@ import pytest
 from benchmark_ThematicAtlases.benchmark_myositis import pilot
 
 
+def test_ncbi_identity_reports_and_uses_configured_defaults(monkeypatch):
+    from meta_standards_converter.helpers.request_helper import DEFAULT_NCBI_EMAIL
+    monkeypatch.delenv('NCBI_EMAIL', raising=False)
+    monkeypatch.delenv('NCBI_TOOL', raising=False)
+    monkeypatch.delenv('NCBI_API_KEY', raising=False)
+    identity = pilot.ncbi_identity()
+    assert identity['discovery']['email'] == DEFAULT_NCBI_EMAIL
+    assert identity['discovery']['tool'] == 'ThematicAtlases'
+    assert identity['conversion']['tool'] == 'meta_standards_converter'
+    assert identity['discovery']['api_key_configured'] is False
+    monkeypatch.setenv('NCBI_EMAIL', 'invalid')
+    with pytest.raises(ValueError, match='email'):
+        pilot.ncbi_identity()
+
+
+def test_conversion_counts_rows_without_identifiers_and_qualifies_namespaces():
+    result = pilot.conversion_statistics({'key':'geo:GSE1', 'status':'available',
+        'payload':{'packages':[{'sample':[{'iid':'GSM1'}, {}]}],
+                   'outcome':{'completeness':'partial'}}})
+    assert result['sample_rows'] == 2
+    assert result['distinct_sample_identifiers'] == 1
+    assert result['rows_without_sample_identifier'] == 1
+    assert result['sample_identifiers'] == ['geo:GSM1']
+
+
+def test_frozen_replay_preserves_legacy_unknowns_and_source_without_network(tmp_path):
+    from benchmark_ThematicAtlases.benchmark_myositis.replay import replay_frozen
+    source, destination = tmp_path / 'source', tmp_path / 'destination'
+    source.mkdir()
+    fixture = Path(__file__).parent / 'fixtures/contracts/atlas-document-v1_1.json'
+    original = pilot.read_json(fixture)
+    pilot.write_json(source / 'atlas.json', original)
+    pilot.write_json(source / 'harmonization_details.json', [])
+    replay_frozen(destination, source)
+    rebuilt = pilot.read_json(destination / 'replay/reprojected_atlas.json')
+    assert rebuilt['schema_version'] == '1.2'
+    assert [d['metadata'] for d in rebuilt['datasets']] == [d['metadata'] for d in original['datasets']]
+    assert all(d.get('metadata_status') is None for d in rebuilt['datasets'])
+    assert pilot.read_json(destination / 'replay/audit.json')['source_metadata_unchanged']
+
+
 @pytest.mark.parametrize("count,allowed", [(0, False), (1, True), (49, True), (50, False)])
 def test_candidate_gate(count, allowed):
     rows = [{"datalink_id": f"GSE{i}"} for i in range(count)]
@@ -26,12 +67,13 @@ def test_gate_uses_repository_review_identity_and_keeps_mirror_distinction():
     assert result["unsupported"] == ["EGAS50000000310", "GSM1"]
 
 
-def test_runtime_mismatch_blocks_source_drift_but_records_harness_commits():
+def test_runtime_mismatch_blocks_revision_and_source_drift():
     identity = {"python": "3", "executable": "/venv/python", "packages": {
         "TA": {"version": "6", "origin": "/src/TA", "source_hashes": {"a.py": "abc"}, "git_revision": "1"}}}
     other = deepcopy(identity)
     other["packages"]["TA"]["git_revision"] = "2"
-    pilot.require_runtime(identity, other)
+    with pytest.raises(ValueError, match="git_revision"):
+        pilot.require_runtime(identity, other)
     other["packages"]["TA"]["source_hashes"]["a.py"] = "def"
     with pytest.raises(ValueError, match="runtime mismatch"):
         pilot.require_runtime(identity, other)
@@ -147,7 +189,7 @@ def test_parent_child_sample_overlap_is_not_counted_as_distinct_donors():
     assert result["sample_rows"] == 3
     assert result["distinct_sample_identifiers"] == 2
     assert result["identifiers_shared_between_accessions"] == 1
-    assert result["by_accession"]["GSE1"]["identifiers"] == ["GSM1", "GSM2"]
+    assert result["by_accession"]["GSE1"]["identifiers"] == ["geo:GSM1", "geo:GSM2"]
 
 
 def test_coverage_uses_distinct_supported_repository_identities():
@@ -308,6 +350,95 @@ def test_published_target_inventory_keeps_native_and_detailed_counts_distinct():
                           {"dataset_id": "GSE2", "harmonization": None}]}
     details = [{"datalink_id": "GSE1", "harmonization_targets": [{"field_path": "x"}, {"field_path": "y"}]}]
     assert pilot.published_target_inventory(atlas, details) == [
-        {"accession": "GSE1", "native_target_count": 0, "detail_target_count": 2},
-        {"accession": "GSE2", "native_target_count": 0, "detail_target_count": 0},
+        {"accession": "GSE1", "native_target_count": 0, "detail_target_count": 2, "detail_occurrence_count": 2, "unresolved_occurrence_count": 0, "reconciled": False},
+        {"accession": "GSE2", "native_target_count": 0, "detail_target_count": 0, "detail_occurrence_count": 0, "unresolved_occurrence_count": 0, "reconciled": True},
     ]
+
+
+@pytest.mark.parametrize('rows,allowed', [(6436, True), (6437, True), (6438, False)])
+def test_sample_workload_boundary_counts_rows_without_identifiers(rows, allowed):
+    records = [{'datalink_id': 'GSE1', 'accession_metadata': {'sample': [{}] * rows}}]
+    inventory = pilot.sample_inventory(records)
+    assert inventory['sample_rows'] == rows
+    if allowed:
+        pilot.require_sample_volume(inventory)
+    else:
+        with pytest.raises(ValueError, match='no truncation'):
+            pilot.require_sample_volume(inventory)
+
+
+def test_sample_identifiers_include_namespace_and_package_list_shape():
+    records = [{'datalink_id': name, 'metadata_repository': repository,
+        'accession_metadata': {'packages': [{'sample': [{'iid': 'S1'}]}]}}
+        for name, repository in [('GSE1', 'geo'), ('E-MTAB-1', 'arrayexpress')]]
+    result = pilot.sample_inventory(records)
+    assert result['sample_rows'] == result['distinct_sample_identifiers'] == 2
+    assert result['by_accession']['GSE1']['identifiers'] == ['geo:S1']
+
+
+def test_projection_report_reconciles_occurrences_with_explicit_unresolved():
+    atlas = {'datasets': [{'dataset_id': 'GSE1', 'harmonization': {'targets': [{'path':'/a'}]},
+        'diagnostics': [{'code':'harmonization_projection_unresolved'}]}]}
+    details = [{'datalink_id':'GSE1', 'harmonization_targets': [{'occurrences':[{'path':'/a'},{'path':'/b'}]}]}]
+    row, = pilot.published_target_inventory(atlas, details)
+    assert row['detail_occurrence_count'] == 2
+    assert row['unresolved_occurrence_count'] == 1
+    assert row['reconciled'] is True
+
+
+def test_conflicting_duplicate_distribution_records_fail_preflight():
+    rows = [{'name':'agentic-curator','version':'6','requires_dist':['MSC>=9']},
+            {'name':'agentic_curator','version':'6','requires_dist':['MSC<9']}]
+    with pytest.raises(ValueError, match='conflicting distribution'):
+        pilot.require_consistent_distributions(rows)
+    pilot.require_consistent_distributions([rows[0], dict(rows[0])])
+
+
+def test_report_timing_never_adds_nested_complete_and_review():
+    from benchmark_ThematicAtlases.benchmark_myositis.metrics import elapsed_statistics
+    measurements=[{'phase':phase,'started_at':start,'completed_at':end} for phase,start,end in
+                  [('metadata',0,5),('complete',10,30),('review',10,15),('harmonization-and-publication',15,30)]]
+    report=elapsed_statistics(measurements)
+    assert report['atlas_active_wall_seconds'] == 25
+    assert report['atlas_elapsed_including_pauses_seconds'] == 30
+    assert report['between_phase_pause_seconds'] == 5
+
+
+def test_model_cost_counts_visible_and_thinking_separately_and_preserves_missing():
+    from benchmark_ThematicAtlases.benchmark_myositis.metrics import cost_estimate, model_statistics
+    call={'call_name':'test', 'execution':'succeeded', 'response':{'model':'gemini-2.5-flash',
+         'generation_config':{'max_output_tokens':65536,'thinking_config':{'thinking_budget':-1}}},
+         'raw_response':{'usage_metadata':{'prompt_token_count':100,'candidates_token_count':10,'thoughts_token_count':20}}}
+    assert cost_estimate([call], [])['generation_reported_usage_estimate'] == pytest.approx(.000105)
+    assert cost_estimate([], [])['generation_reported_usage_estimate'] is None
+    assert cost_estimate([call], [])['embedding_reported_usage_estimate'] is None
+    row = model_statistics([call])['by_stage']['test']
+    assert row['thinking_tokens']==20 and row['output_tokens']==10
+
+
+def test_model_statistics_do_not_report_missing_counters_as_zero():
+    from benchmark_ThematicAtlases.benchmark_myositis.metrics import model_statistics
+    row = model_statistics([{'call_name':'failed', 'execution':'failed'}])['by_stage']['failed']
+    assert row['provider_attempts'] is None
+    assert row['thinking_tokens'] is None
+    assert row['output_tokens'] is None
+    assert row['reported_usage_calls'] == 0
+
+
+def test_text_coverage_uses_nested_publication_evidence():
+    items = [{'status':'available', 'payload':{'publication':publication}} for publication in [
+        {'text_source':'fullTextXML', 'full_text_status':'available'},
+        {'text_source':'abstractText', 'full_text_status':'missing_pmcid'},
+        {'text_source':'none', 'full_text_status':'unavailable'}]]
+    result = pilot.publication_text_coverage(items)
+    assert result['coverage'] == {'full_text':1, 'abstract_only':1, 'unavailable':1}
+    assert result['text_sources']['fullTextXML'] == 1
+
+
+def test_unresolved_report_retains_intentional_skips_and_unknowns():
+    from benchmark_ThematicAtlases.benchmark_myositis.metrics import unresolved_items
+    rows=unresolved_items({'datasets':[{'dataset_id':'GSE1','metadata_status':None}], 'publications':[]},
+        [{'datalink_id':'GSE1','harmonization_targets':[{'id':'t','harmonization_status':'skipped','ontology_match':False}]}])
+    assert rows[0]['status'] is None
+    assert rows[1]['intentional_skip'] is True
+    assert rows[1]['evidence']=='harmonization_details.json#/0/harmonization_targets/0'

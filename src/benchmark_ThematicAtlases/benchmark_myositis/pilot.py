@@ -16,7 +16,7 @@ import json
 import logging
 import os
 from pathlib import Path
-import resource
+from .measurement import ProcessTreeSample, _active_phase
 import signal
 import sqlite3
 import subprocess
@@ -62,35 +62,62 @@ def digest(path):
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
+def ncbi_identity():
+    """Record effective application identity without persisting the API key."""
+    from meta_standards_converter.helpers.request_helper import NCBIApplicationIdentity, DEFAULT_NCBI_EMAIL
+    conversion = NCBIApplicationIdentity()
+    discovery = NCBIApplicationIdentity(tool=os.environ.get('NCBI_TOOL', 'ThematicAtlases'),
+        email=os.environ.get('NCBI_EMAIL', DEFAULT_NCBI_EMAIL))
+    return {name: {'tool': identity.tool, 'email': identity.email,
+                   'api_key_configured': bool(identity.api_key)}
+            for name, identity in [('discovery', discovery), ('conversion', conversion)]}
+
+
 def runtime_identity():
     packages = {}
     for distribution, module in PACKAGES.items():
         origin = Path(importlib.util.find_spec(module).origin).resolve()
         package = origin.parent
         repo = package.parent.parent
-        hashes = {str(p.relative_to(package)): digest(p)
-                  for p in sorted(package.rglob("*")) if p.is_file()
-                  and "__pycache__" not in p.parts and p.suffix != ".pyc"}
+        source = repo / 'src'
+        hashes = {str(p.relative_to(source)): digest(p)
+                  for p in sorted(source.rglob('*')) if p.is_file()
+                  and '__pycache__' not in p.parts and p.suffix != '.pyc'
+                  and not any(part.endswith('.egg-info') for part in p.parts)}
+        dirty = subprocess.check_output(['git', '-C', str(repo), 'ls-files', '-m', '-o', '--exclude-standard', '-z'], text=True).split('\0')
         packages[distribution] = {
             "version": importlib.metadata.version(distribution),
             "origin": str(origin), "source_hashes": hashes,
+            "dirty_file_hashes": {name:digest(repo/name) if (repo/name).is_file() else None for name in sorted(set(filter(None,dirty)))},
             "git_revision": subprocess.check_output(
                 ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip(),
             "git_status": subprocess.check_output(
                 ["git", "-C", str(repo), "status", "--porcelain"], text=True),
         }
-    dependencies = {distribution.metadata["Name"]: {
-        "version": distribution.version,
-        "requires_python": distribution.metadata.get("Requires-Python"),
-        "requires_dist": sorted(distribution.requires or [])}
-        for distribution in importlib.metadata.distributions()}
+    dependencies = []
+    for distribution in importlib.metadata.distributions():
+        dependencies.append({"name": distribution.metadata["Name"], "version": distribution.version,
+            "metadata_path": str(getattr(distribution, '_path', distribution.locate_file(''))),
+            "requires_python": distribution.metadata.get("Requires-Python"),
+            "requires_dist": sorted(distribution.requires or []),
+            "direct_url": json.loads(distribution.read_text('direct_url.json') or 'null')})
+    require_consistent_distributions(dependencies)
     return {"python": sys.version, "executable": sys.executable, "packages": packages,
-            "dependencies": dict(sorted(dependencies.items()))}
+            "dependencies": sorted(dependencies, key=lambda d: (d['name'].lower(), d['version'], d['metadata_path']))}
+
+
+def require_consistent_distributions(rows):
+    seen = {}
+    for row in rows:
+        name = row['name'].lower().replace('_','-').replace('.','-')
+        identity = (row['version'], tuple(sorted(row.get('requires_dist') or [])))
+        if name in seen and identity != seen[name]:
+            raise ValueError(f'conflicting distribution metadata: {name}')
+        seen[name] = identity
 
 
 def require_runtime(expected, observed):
-    # Documentation/harness commits can advance HEAD without changing the tested
-    # production implementation. Every invocation retains its actual Git state.
+    # A fixed-revision baseline cannot resume with a different source revision.
     for key in ("python", "executable"):
         if expected[key] != observed[key]:
             raise ValueError(f"runtime mismatch: {key}")
@@ -98,7 +125,9 @@ def require_runtime(expected, observed):
         raise ValueError("runtime mismatch: dependencies")
     for name, item in expected["packages"].items():
         current = observed["packages"][name]
-        for key in ("version", "origin", "source_hashes"):
+        for key in ("version", "origin", "source_hashes", "git_revision"):
+            if key not in item:
+                continue
             if item[key] != current[key]:
                 raise ValueError(f"runtime mismatch: {name} {key}")
 
@@ -118,9 +147,27 @@ def target_inventory(records):
             "unsupported": sorted(set(filter(None, unsupported)))}
 
 
+class WorkloadPause(ValueError):
+    """A preserved inventory exceeds the explicitly configured pilot workload."""
+
+
 def require_small(inventory):
     if not 1 <= inventory["count"] <= 49:
-        raise ValueError(f"pilot gate: {inventory['count']} review targets; require 1–49; no truncation")
+        raise WorkloadPause(f"pilot gate: {inventory['count']} review targets; require 1–49; no truncation")
+
+
+def require_sample_volume(inventory):
+    if inventory['sample_rows'] > 6437:
+        raise WorkloadPause(f"pilot gate: {inventory['sample_rows']} sample rows; maximum 6437; no truncation")
+
+
+def save_workload_inventory(root, phase, records):
+    targets, samples = target_inventory(records), sample_inventory(records)
+    write_json(Path(root) / f'{phase}-inventory.json', targets)
+    write_json(Path(root) / f'{phase}-sample-inventory.json', samples)
+    require_small(targets)
+    require_sample_volume(samples)
+    return targets
 
 
 def require_references(references, inventory):
@@ -139,8 +186,7 @@ def require_references(references, inventory):
 
 def require_review_ready(root):
     root = Path(root)
-    inventory = target_inventory(views_for(root).metadata())
-    require_small(inventory)
+    inventory = save_workload_inventory(root, 'review-gate', views_for(root).metadata())
     require_references(read_json(root / "references.json"), inventory)
     expected = {"sha256": digest(root / "references.json"), "accessions": inventory["accessions"]}
     if read_json(root / "reference_seal.json") != expected:
@@ -169,19 +215,22 @@ def views_for(root):
 @contextmanager
 def measured(root, phase):
     start, cpu = time.monotonic(), time.process_time()
-    outcome = {"phase": phase, "started_at": time.time(), "pid": os.getpid()}
+    sampler = ProcessTreeSample()
+    outcome = {"phase": phase, "started_at": time.time(), "pid": os.getpid(),
+               'parent_phase': _active_phase.get()}
+    token = _active_phase.set(phase)
+    sampler.start()
     try:
         yield
         outcome["execution"] = "succeeded"
     except BaseException as error:
-        outcome.update(execution="interrupted" if not isinstance(error, Exception) else "failed",
+        outcome.update(execution="paused" if isinstance(error, WorkloadPause) else "interrupted" if not isinstance(error, Exception) else "failed",
                        error_type=type(error).__name__)
         raise
     finally:
         outcome.update(wall_seconds=time.monotonic() - start,
-                       cpu_seconds=time.process_time() - cpu,
-                       process_peak_rss_mib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024,
-                       completed_at=time.time())
+                       cpu_seconds=time.process_time() - cpu, completed_at=time.time(), **sampler.finish())
+        _active_phase.reset(token)
         write_json(Path(root) / "measurements" / f"{phase}-{time.time_ns()}.json", outcome)
 
 
@@ -237,7 +286,8 @@ def make_store(root, models):
                 raise
             finally:
                 record.update(wall_seconds=time.monotonic() - start,
-                              request_traces=self.last_request_traces[offset:])
+                              request_traces=self.last_request_traces[offset:],
+                              reported_usage=getattr(self, "last_reported_usage", [])[offset:])
                 write_json(Path(root) / "embedding_calls" / f"{time.time_ns()}.json", record)
     cls = cache_only_store_class()
     frameworks = {}
@@ -278,7 +328,7 @@ def prepare(root, source, model_config):
     before = digest(source_db)
     if digest(target_db) != before:
         raise ValueError("snapshot database does not match source")
-    inventory = {str(p.relative_to(source)): {"size": p.stat().st_size, "mtime_ns": p.stat().st_mtime_ns}
+    inventory = {str(p.relative_to(source)): {"size": p.stat().st_size, "mtime_ns": p.stat().st_mtime_ns, 'sha256':digest(p)}
                  for p in source.rglob("*") if p.is_file()}
     for relative, item in inventory.items():
         copied = destination / relative
@@ -286,6 +336,8 @@ def prepare(root, source, model_config):
             raise ValueError(f"hardlink forbidden: {relative}")
         if copied.stat().st_size != item["size"]:
             raise ValueError(f"incomplete copy: {relative}")
+        if digest(copied) != item['sha256']:
+            raise ValueError(f"snapshot content mismatch: {relative}")
     def relocate(value):
         if value and str(value).startswith(str(source) + "/"):
             return str(destination) + str(value)[len(str(source)):]
@@ -313,7 +365,16 @@ def prepare(root, source, model_config):
                 raise ValueError("missing semantic shard")
         write_json(path, manifest)
     write_json(root / "ontology_sources.json", [{**row, "json_path": relocate(row["json_path"])} for row in frameworks])
-    models = read_json(model_config)["models"]
+    model_input = read_json(model_config)
+    models = model_input['models']
+    from agentic_curator.llm.gemini_enterprise import GeminiEnterprisePlatform
+    generation = models['generation']
+    platform = GeminiEnterprisePlatform(**generation)
+    generation['config'] = platform.config_template
+    health = subprocess.run([sys.executable, '-m', 'pip', 'check'], capture_output=True, text=True)
+    write_json(root / 'dependency_health.json', {'returncode':health.returncode, 'stdout':health.stdout, 'stderr':health.stderr})
+    if health.returncode:
+        raise ValueError('dependency preflight failed; see dependency_health.json')
     with measured(root, "cache-preparation"):
         store, readiness = make_store(root, models)
     assert digest(source_db) == before, "source database changed"
@@ -324,7 +385,9 @@ def prepare(root, source, model_config):
     configuration = {"theme": THEME, "models": models, "runtime": runtime_identity(),
                      "resource_profile": "standard", "harmonization_workers": 1,
                      "harmonization_options": HARMONIZATION_OPTIONS,
-                     "runner_sha256": digest(__file__), "maximum_review_targets": 49}
+                     "runner_sha256": digest(__file__), "maximum_review_targets": 49, "maximum_sample_rows": 6437,
+                     "saved_queries": model_input.get('queries'),
+                     "ncbi_identity": ncbi_identity()}
     write_json(root / "configuration.json", configuration)
 
 
@@ -333,7 +396,9 @@ def make_llm(root, models):
 
     class RecordedLLM(LLM):
         def generate_response_with_metadata(self, prompt, **kwargs):
+            self.last_request_trace = {}
             record = {"call_name": kwargs.get("call_name"), "prompt": prompt, "options": kwargs,
+                      "phase": _active_phase.get(), "run_id": trace_directory(root).name,
                       "started_at": time.time(), "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest()}
             started = time.monotonic()
             try:
@@ -363,6 +428,12 @@ class EventRecorder(logging.Handler):
 
     def emit(self, record):
         event = getattr(record, "msc_event", None)
+        if event is None:
+            try:
+                parsed = json.loads(record.getMessage())
+                event = parsed if isinstance(parsed, dict) and parsed.get('event_type') and parsed.get('repository') else None
+            except (ValueError, TypeError):
+                pass
         if event is not None:
             with self.path.open("a") as stream:
                 stream.write(json.dumps(event, sort_keys=True) + "\n")
@@ -393,9 +464,11 @@ def make_atlas(root, config):
                     retry_count=self.retry_count - before[1], rate_wait_seconds=self.rate_wait_seconds - before[2])
                 write_json(Path(root) / "http_calls" / f"{time.time_ns()}-{uuid.uuid4().hex}.json", result)
     def epmc_factory():
+        identity = config.get('ncbi_identity', ncbi_identity())['discovery']
         return EuropePMCWrapper(request_policy=RecordedRequestPolicy(name="EuropePMC",
             retry_statuses={403, 429, 500, 502, 503, 504}),
-            link_graph_provider=PubMedGDSLinkGraphWrapper(request_policy=RecordedRequestPolicy(name="PubMedGDS")))
+            link_graph_provider=PubMedGDSLinkGraphWrapper(tool=identity['tool'], email=identity['email'],
+                request_policy=RecordedRequestPolicy(name="PubMedGDS")))
     llm = make_llm(root, config["models"])
     def build_harmonizer():
         store, _ = make_store(root, config["models"])
@@ -416,16 +489,22 @@ def make_atlas(root, config):
 
 
 def run_phase(root, phase):
+    with measured(root, f'{phase}-invocation'):
+        return _run_phase(root, phase)
+
+
+def _run_phase(root, phase):
     root = Path(root).resolve()
     config = read_json(root / "configuration.json")
     observed = runtime_identity()
     require_runtime(config["runtime"], observed)
+    if config.get("runner_sha256", digest(__file__)) != digest(__file__):
+        raise ValueError("runtime mismatch: benchmark runner")
     write_json(root / "invocations" / f"{time.time_ns()}-{phase}.json",
                {"phase": phase, "runtime": observed, "runner_sha256": digest(__file__), "pid": os.getpid()})
     if phase != "discovery":
         views = views_for(root)
-        inventory = target_inventory(views.metadata() if phase == "complete" else views.discovery())
-        require_small(inventory)
+        inventory = save_workload_inventory(root, f"{phase}-entry", views.metadata() if phase == "complete" else views.discovery())
     if phase == "complete":
         references = read_json(root / "references.json")
         require_references(references, inventory)
@@ -441,7 +520,7 @@ def run_phase(root, phase):
             if phase == "discovery":
                 if list((root / "runs").glob("*/00_run_manifest.json")):
                     raise ValueError("existing discovery trace; use resume instead of restarting")
-                atlas.create_atlas(theme=THEME, out=str(root / "atlas.json"), generate_queries=True,
+                atlas.create_atlas(theme=THEME, query=config.get("saved_queries"), out=str(root / "atlas.json"), generate_queries=not bool(config.get("saved_queries")),
                     max_generated_queries=1, metadata_repositories=["geo", "arrayexpress"],
                     collect_metadata=True, scrape_fulltext_accessions=True, thematic_review=True,
                     review_filter="not_relevant", prune_accessions=True, review_before_metadata=False,
@@ -467,7 +546,7 @@ def run_phase(root, phase):
     write_json(root / f"{phase}-inventory.json", inventory)
     write_json(root / f"{phase}-evidence.json", {"records": records, "queries": views.resolved_queries(),
                                                "publications": views.publications()})
-    require_small(inventory)
+    save_workload_inventory(root, phase, records)
     if phase == "complete":
         from ThematicAtlases.domain import AtlasDocument
         document = AtlasDocument.load(root / "atlas.json")
@@ -518,22 +597,24 @@ def review_assessments(items):
 
 
 def sample_inventory(records):
+    from ThematicAtlases.publication.summary import metadata_packages, sample_identity
     counts, all_ids, occurrences = {}, set(), Counter()
     for record in records:
-        packages = record.get("accession_metadata") or []
-        if isinstance(packages, dict):
-            packages = [packages]
-        identifiers = [str(sample["iid"]) for package in packages
-                       for sample in package.get("sample", []) if sample.get("iid")]
-        accession = record.get("datalink_id")
-        counts[accession] = {"rows": len(identifiers), "distinct_identifiers": len(set(identifiers)),
-                             "identifiers": sorted(set(identifiers))}
+        samples = [sample for package in metadata_packages(record.get('accession_metadata'))
+                   for sample in package.get('sample', []) if isinstance(sample, dict)]
+        identifiers = [identity for sample in samples if (identity := sample_identity(sample, record))]
+        accession = record.get('datalink_id')
+        counts[accession] = {'rows': len(samples), 'distinct_identifiers': len(set(identifiers)),
+            'missing_identifiers': len(samples)-len(identifiers), 'identifiers': sorted(set(identifiers))}
         all_ids.update(identifiers)
         occurrences.update(set(identifiers))
-    return {"by_accession": counts, "sample_rows": sum(row["rows"] for row in counts.values()),
-            "distinct_sample_identifiers": len(all_ids),
-            "identifiers_shared_between_accessions": sum(n > 1 for n in occurrences.values()),
-            "unit": "repository sample identifier, not independently verified biological donor"}
+    return {'by_accession': counts, 'sample_rows': sum(row['rows'] for row in counts.values()),
+            'rows_without_sample_identifier': sum(row['missing_identifiers'] for row in counts.values()),
+            'distinct_sample_identifiers': len(all_ids),
+            'identifiers_shared_between_accessions': sum(n > 1 for n in occurrences.values()),
+            'sample_identifier_overlap': {key: n for key,n in sorted(occurrences.items()) if n>1},
+            'biological_donors': None, 'unsupported_sample_eligibility': None,
+            'unit': 'namespace-qualified repository sample identifier, not independently verified biological donor'}
 
 
 def relationship_inventory(records):
@@ -590,12 +671,50 @@ def harmonization_outcomes(details):
 
 
 def published_target_inventory(atlas, details):
-    """Expose publication projection loss without replacing saved native output."""
-    by_accession = {item["datalink_id"]: item for item in details}
-    return [{"accession": item["dataset_id"],
-             "native_target_count": len((item.get("harmonization") or {}).get("targets") or []),
-             "detail_target_count": len(by_accession.get(item["dataset_id"], {}).get("harmonization_targets") or [])}
-            for item in sorted((atlas or {}).get("datasets", []), key=lambda item: item["dataset_id"])]
+    """Groups, source occurrences and native targets are different counting units."""
+    by_accession = {item['datalink_id']: item for item in details}
+    rows = []
+    for item in sorted((atlas or {}).get('datasets', []), key=lambda d: d['dataset_id']):
+        targets = by_accession.get(item['dataset_id'], {}).get('harmonization_targets') or []
+        occurrences = sum(len(t['occurrences']) if isinstance(t.get('occurrences'), list) and t['occurrences'] else 1 for t in targets)
+        native = len((item.get('harmonization') or {}).get('targets') or [])
+        unresolved = sum(d.get('code') == 'harmonization_projection_unresolved' for d in item.get('diagnostics', []))
+        rows.append({'accession':item['dataset_id'], 'native_target_count':native,
+            'detail_target_count':len(targets), 'detail_occurrence_count':occurrences,
+            'unresolved_occurrence_count':unresolved, 'reconciled':native+unresolved==occurrences})
+    return rows
+
+
+def conversion_statistics(item):
+    payload = item.get('payload') or {}
+    outcome = payload.get('outcome') or payload.get('last_failure') or {}
+    accession = (payload.get('provenance') or {}).get('accession') or outcome.get('source') or item['key'].partition(':')[2]
+    samples = sample_inventory([{'datalink_id':accession, 'accession_metadata':payload.get('packages') or []}])
+    return {'key':item['key'], 'checkpoint_status':item['status'], 'accession':accession,
+        'provider':outcome.get('provider'), 'execution':outcome.get('execution'),
+        'completeness':outcome.get('completeness'), 'validation':outcome.get('validation'),
+        'last_failure':payload.get('last_failure'), 'metrics':outcome.get('metrics'),
+        'sample_rows':samples['sample_rows'], 'distinct_sample_identifiers':samples['distinct_sample_identifiers'],
+        'rows_without_sample_identifier':samples['rows_without_sample_identifier'],
+        'sample_identifiers':samples['by_accession'][accession]['identifiers'],
+        'diagnostic_codes':dict(Counter(d.get('code','unknown') for d in outcome.get('diagnostics',[])))}
+
+
+def publication_text_coverage(items):
+    sources, coverage, statuses = Counter(), Counter(), Counter()
+    for item in items:
+        publication = (item.get('payload') or {}).get('publication') or {}
+        source = publication.get('text_source', 'unknown')
+        status = publication.get('full_text_status', 'unknown')
+        sources[source] += 1
+        statuses[status] += 1
+        category = ('full_text' if status == 'available' and source in {'fullTextXML', 'preprintJATSXML'}
+                    else 'abstract_only' if source == 'abstractText'
+                    else 'unavailable' if source == 'none' else 'unknown')
+        coverage[category] += 1
+    return {'coverage':dict(sorted(coverage.items())), 'text_sources':dict(sorted(sources.items())),
+            'full_text_statuses':dict(sorted(statuses.items())), 'checkpoint_count':len(items),
+            'scope':'publication-text checkpoints only; publications without checkpoints were not observed here'}
 
 
 def build_report(root):
@@ -618,20 +737,7 @@ def build_report(root):
         for key, value in usage.items():
             if isinstance(value, int): tokens[key] += value
     counts = {stage: dict(sorted(Counter(item["status"] for item in rows).items())) for stage, rows in items.items()}
-    conversions = []
-    for item in items["metadata_conversion"]:
-        payload = item.get("payload") or {}
-        outcome = payload.get("outcome") or payload.get("last_failure") or {}
-        sample_ids = [str(sample.get("iid")) for package in payload.get("packages", [])
-                      for sample in package.get("sample", []) if sample.get("iid")]
-        conversions.append({"key": item["key"], "checkpoint_status": item["status"],
-            "accession": (payload.get("provenance") or {}).get("accession") or outcome.get("source") or item["key"].partition(":")[2],
-            "provider": outcome.get("provider"), "execution": outcome.get("execution"),
-            "completeness": outcome.get("completeness"), "validation": outcome.get("validation"),
-            "last_failure": payload.get("last_failure"),
-            "metrics": outcome.get("metrics"), "sample_rows": len(sample_ids),
-            "distinct_sample_identifiers": len(set(sample_ids)),
-            "diagnostic_codes": dict(Counter(d.get("code", "unknown") for d in outcome.get("diagnostics", [])))})
+    conversions = [conversion_statistics(item) for item in items['metadata_conversion']]
     events = [json.loads(line) for line in (root / "events.jsonl").read_text().splitlines()] if (root / "events.jsonl").exists() else []
     providers = {}
     for event in events:
@@ -658,7 +764,26 @@ def build_report(root):
     cache_calls = [json.loads(line) for line in cache_log.read_text().splitlines()] if cache_log.exists() else []
     detail_path = root / "harmonization_details.json"
     details = read_json(detail_path) if detail_path.exists() else []
-    return {"benchmark": "myositis-native-ta-reference-v1", "report_source_sha256": digest(__file__),
+    from .metrics import model_statistics, cost_estimate, elapsed_statistics, unresolved_items
+    embeddings = [read_json(p) for p in sorted((root / 'embedding_calls').glob('*.json'))]
+    measurements = [read_json(p) for p in sorted((root / 'measurements').glob('*.json'))]
+    text_coverage = publication_text_coverage(items['publication_text'])
+    known_eligible = {r['accession'] for r in references['assessments'] if r['label']=='relevant'}
+    discovered = set(target_inventory(discovery)['accessions'])
+    return {"benchmark": "myositis-native-ta-reference-v2",
+            "model_statistics": model_statistics(calls, events),
+            "unresolved_items": unresolved_items(final, details),
+            "cost_estimate": cost_estimate(calls, embeddings),
+            "timing": elapsed_statistics(measurements),
+            "publication_text_coverage": text_coverage,
+            "review_context_coverage": [{'key':item.get('key'), 'metadata_context':((item.get('payload') or {}).get('review') or {}).get('metadata_context')}
+                                        for item in items['thematic_review']],
+            "known_eligible_coverage": {'known_eligible':sorted(known_eligible), 'discovered':sorted(known_eligible & discovered),
+                'missing':sorted(known_eligible-discovered), 'scope':'reference inventory, not exhaustive recall'},
+            "reference_disclosure": read_json(root/'reference_provenance.json') if (root/'reference_provenance.json').exists() else references.get('disclosure'),
+            "native_metadata_statuses": {d['dataset_id']:d.get('metadata_status') for d in final['datasets']} if final else None,
+            "native_review_statuses": {p['publication_id']:(p.get('review') or {}).get('status') for p in final['publications']} if final else None,
+            "provider_provenance": {r['datalink_id']:r.get('metadata_repository') for r in metadata}, "report_source_sha256": digest(__file__),
             "reference_type": references.get("reference_type"),
             "runtime": read_json(root / "configuration.json"), "resolved_queries": views.resolved_queries(),
             "publications": len(views.publications()), "discovery": target_inventory(discovery),
@@ -691,7 +816,7 @@ def build_report(root):
             "generation_calls_without_attempt_counts": sum("attempts" not in (call.get("request_trace") or {}) for call in calls),
             "generation_calls_with_reported_token_usage": sum(bool((call.get("raw_response") or {}).get("usage_metadata")) for call in calls),
             "reported_token_usage": dict(tokens),
-            "embedding_token_usage": None,
+            "embedding_token_usage": sum(u["token_count"] for c in embeddings for u in c.get("reported_usage", []) if u.get("token_count") is not None) if any(u.get("token_count") is not None for c in embeddings for u in c.get("reported_usage", [])) else None,
             "embedding_calls": [read_json(p) for p in sorted((root / "embedding_calls").glob("*.json"))],
             "observed_ta_http_calls": [read_json(p) for p in sorted((root / "http_calls").glob("*.json"))],
             "observed_provider_request_events": providers,
@@ -705,8 +830,8 @@ def build_report(root):
             "limitations": ["Agent-reviewed references are not expert gold standards.",
                 "Accession counts are not independent cohorts; sample identifiers are not unique donors.",
                 "Warm ontology indexes, fresh run checkpoints; live timings are one observational baseline.",
-                "Initial discovery HTTP attempts were not instrumented; continuation calls and MSC metrics are observed separately.",
-                "The embedding adapter exposes request traces but not provider token usage; missing usage is null, not zero.",
+                "TA HTTP calls and MSC terminal request events are separate measured scopes; logical conversion retries are not transport retries.",
+                "Embedding statistics are reported only when supplied by the provider; missing usage is null, not zero.",
                 "Resume phase timing includes any retried upstream stages; outer complete timing overlaps its review and harmonization timings.",
                 "Query negatives and HAS_DATA:y constrain recall; this is not an exhaustive disease catalogue.",
                 "Offline reconstruction does not repeat live retrieval or model inference."]}
@@ -714,22 +839,34 @@ def build_report(root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("prepare", "discovery", "metadata", "complete", "report", "reconstruct"))
+    parser.add_argument("command", choices=("prepare", "discovery", "metadata", "complete", "report", "reconstruct", "replay"))
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--source-cache", type=Path)
     parser.add_argument("--model-config", type=Path)
+    parser.add_argument("--source-run", type=Path)
     args = parser.parse_args()
+    if args.command == 'replay':
+        if not args.source_run:
+            parser.error('replay requires --source-run')
+        from .replay import replay_frozen
+        replay_frozen(args.root, args.source_run)
+        return
     if args.command == "report":
-        write_json(args.root / "benchmark_report.json", build_report(args.root))
+        report = build_report(args.root)
+        write_json(args.root / "benchmark_report.json", report)
+        write_json(args.root / "unresolved_items.json", report["unresolved_items"])
         return
     if args.command == "reconstruct":
         write_json(args.root / "reconstructed_atlas.json", reconstruct_atlas(args.root))
         return
     args.root.mkdir(parents=True, exist_ok=True)
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s",
-                        handlers=[logging.FileHandler(args.root / f"{args.command}.log"), logging.StreamHandler()])
-    for handler in logging.getLogger().handlers:
-        handler.setLevel(logging.INFO)
+    file_handler = logging.FileHandler(args.root / 'run.log')
+    file_handler.setLevel(logging.DEBUG)
+    console = logging.StreamHandler()
+    console.setLevel(logging.INFO)
+    console.addFilter(lambda record: record.levelno >= logging.WARNING or record.name == __name__)
+    logging.basicConfig(level=logging.DEBUG, format="%(asctime)s %(levelname)s %(name)s %(message)s",
+                        handlers=[file_handler, console])
     logging.getLogger().addHandler(EventRecorder(args.root / "events.jsonl"))
     logging.getLogger("meta_standards_converter.operations").setLevel(logging.DEBUG)
     for name in ("urllib3", "httpx", "httpcore", "google.auth"):
@@ -743,7 +880,12 @@ def main():
         with measured(args.root, "cache-setup"):
             prepare(args.root, args.source_cache, args.model_config)
     else:
-        run_phase(args.root, args.command)
+        try:
+            run_phase(args.root, args.command)
+        except WorkloadPause as error:
+            write_json(args.root / 'paused.json', {'phase':args.command, 'reason':str(error), 'inventory_preserved':True})
+            logging.getLogger(__name__).warning('%s', error)
+            raise SystemExit(2)
 
 
 if __name__ == "__main__":

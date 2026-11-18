@@ -7,6 +7,10 @@
   [harmonization outcomes](myositis-case-study.md#harmonization-results),
   [stage/provider/model measurements](myositis-case-study.md#resource-use),
   [offline validation and artifacts](myositis-case-study.md#validation).
+  [Atlas 1.2 reliability follow-up](myositis-case-study.md#reliability-follow-up),
+  [43-item resolution checklist](myositis-case-study.md#resolution-checklist),
+  and [follow-up validation](myositis-case-study.md#reliability-validation) cover
+  sample-row gates, runtime/cache identity, model allowances, diagnostics and profiling.
 
 Stable anchors route into `docs/codebase.md`. Read this file first, choose the
 relevant section id or keyword, then retrieve only that anchored section.
@@ -38,7 +42,7 @@ Use `--query <keyword>` when the id is unknown.
   title: [System Context And Boundaries](codebase.md#system-context-and-boundaries)
   anchor: system-context-and-boundaries
   purpose: External actors, delegated packages, persistence, network, trust, privacy, and failure ownership.
-  keywords: Europe PMC, NCBI, ENA, BioStudies, Google ADC, agentic-curator 4.x, meta-standards-converter 5.x, MSC MINiML 3.0/3.1, Atlas document schema 1.0/1.1, H5AD metadata schema 1.0, SQLite schema 2, privacy, safe errors
+  keywords: Europe PMC, NCBI, ENA, BioStudies, Google ADC, agentic-curator 4.x, meta-standards-converter 5.x, MSC MINiML 3.0/3.1, Atlas document schema 1.0/1.1/1.2, H5AD metadata schema 1.0, SQLite schema 2, privacy, safe errors
 
 - id: architectural-decisions
   title: [Architectural Decisions](codebase.md#architectural-decisions)

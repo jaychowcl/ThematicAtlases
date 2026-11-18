@@ -59,7 +59,7 @@ def test_readme_and_handoff_record_current_contracts_and_test_evidence() -> None
     index = (ROOT / "docs" / "index.md").read_text(encoding="utf-8")
 
     for document in (readme, codebase):
-        assert "Atlas document schema 1.1" in document
+        assert "Atlas document schema 1.2" in document
         assert "H5AD metadata schema 1.0" in document
         assert "2026-08-10" in document
         assert "545 passed, 4 skipped" in document

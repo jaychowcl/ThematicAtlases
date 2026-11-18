@@ -1,5 +1,10 @@
 # Small myositis TA atlas and reference benchmark
 
+The original 2026-11-17 observations below remain frozen. Current implementation,
+validation and the separate 2026-11-18 run are recorded in the
+[reliability follow-up](#reliability-follow-up) and its
+[43-item resolution checklist](#resolution-checklist).
+
 <a id="purpose"></a>
 ## Purpose and scientific boundary
 
@@ -485,3 +490,125 @@ The completed baseline and its evidence remain local. The native run's partial
 status, unresolved eligibility decisions, failed harmonizations and publication
 projection gap are preserved as benchmark findings. No remote publication was
 performed.
+
+<a id="reliability-follow-up"></a>
+## Reliability follow-up: 2026-11-18
+
+This follow-up writes native Atlas 1.2 while reading 1.0/1.1. It preserves the
+original artifacts and references. The implementation contract is documented once
+in [Atlas fidelity](codebase.md#atlas12-reliability),
+[model diagnostics](codebase.md#model-diagnostic-attribution),
+[AC generation/recovery](../../agentic_curator/docs/codebase.md#generation-allowances-recovery)
+and [MSC pool ownership](../../meta_standards_converter/docs/codebase.md#bounded-pool-acquisition).
+The new ignored evidence root is `.dev/myositis-reliability-20261118/` in the
+parent workspace. It separates validation, repair replay, cache preparation and
+live execution measurements. No remote publication is included.
+
+The original workload contains **6,460 rows before review**, versus **6,437 after
+review** excludes one 23-row dataset. The accepted ceiling is 6,437 **before**
+review; therefore a repeat of that collection must pause. The harness preserves
+both inventories and exits with code 2 at a workload pause. It never truncates
+records or uses reference labels to fit the limit. The 1–49 review-target gate
+remains separate. Neither limit is a guaranteed monetary cap.
+
+The central output allowance defaults to 65,536 for Gemini 2.5 Flash and the
+separate thinking budget defaults to adaptive `-1`. Curator schemas and other
+generation options are preserved. Bounded correction attempts raise a lower
+allowance on truncation or request concise, complete JSON at the maximum.
+Valid structured responses are accepted even if their finish reason is
+`MAX_TOKENS`. Supported limits and dated price assumptions are linked in AC's
+configuration documentation and recorded in each benchmark report.
+
+The runner now enables series summary/design in the existing bounded context
+builder, records omitted context, and retains missing-text and failed reviews.
+Source observations, model-derived annotations, namespace-qualified sample IDs,
+sample rows, overlaps and unknown donors remain separate. Full assessments are
+transported without turning reasoning into quoted evidence. Source protocol gaps
+remain gaps; no declarations are invented to make invalid records pass.
+
+Commands add `replay --source-run ORIGINAL_ROOT`, which blocks network connections
+and reproduces projection and JSON-parsing outcomes from frozen files. `report`
+and `reconstruct` remain deterministic offline operations. Preparation validates
+all installed distribution records, imports, dependency health, exact revisions,
+dirty-file hashes, effective generation settings and independent cache contents.
+Live invocations reject incompatible runtime identity. Cached ontology indexes
+must already be compatible; OLS and rebuilding remain disabled.
+
+The original reference assessments and seal are reused byte-for-byte with a
+separate provenance disclosure: the agent has seen the old pipeline decisions,
+so this follow-up is not blinded. Newly discovered candidates require source-cited
+assessments before their new review decisions. References remain agent-reviewed,
+not expert gold standards; full-source reference assessment and bounded-context
+pipeline assessment are different evidence conditions.
+
+An exploratory replay was interrupted after locating excessive companion-key
+scans in harmonized serialization. A regression failed at 61,000 key parses for
+300 keys; grouping companions once removes those repeated scans. A frozen
+fragment produced identical bytes with 3,801 versus 252 parses and 44 versus 9 ms
+under profiling. This is not a full-pipeline speedup estimate. Broad checkpoint,
+storage and persistent model-cache redesign remain deferred.
+
+<a id="resolution-checklist"></a>
+## Resolution checklist
+
+“Implemented” describes tested behavior; it does not assert every provider or
+model will succeed. Measurements and unresolved runtime outcomes are retained in
+the evidence root. Historical validation waivers remain waived.
+
+| # | Issue and resolution | Evidence or remaining limit |
+| ---: | --- | --- |
+| 1 | Implemented occurrence-shaped and flat harmonization projection. | [Fidelity regressions](../tests/test_atlas_reliability.py); source occurrence/native count reconciliation. |
+| 2 | Implemented source lookup for absent raw values; unresolved pointers produce diagnostics. | Same regressions; no path strings substituted for raw values. |
+| 3 | Implemented separate raw observations, annotations and derivation provenance. | [Summary implementation](../src/ThematicAtlases/publication/summary.py), native target provenance. |
+| 4 | Implemented valid sample–platform associations; removed sole-platform inference. | Fidelity and summary contract tests. |
+| 5 | Implemented connected verified-alias merging with deterministic whole-payload preference and conflict evidence. | Alias bridge/order regressions; parent/subseries remain relations. |
+| 6 | Implemented accession repository identity separately from provider provenance, including verified ENA fallback. | Fidelity eligibility regression and existing provider-recovery tests. |
+| 7 | Implemented independent metadata, review and harmonization status; historical absence stays unknown. | Atlas 1.0/1.1 reads and 1.2 round trips through TA/MSC. |
+| 8 | Implemented full review details, nullable failed decisions and cleared failed confidence. | [Shared review validator](../../meta_standards_converter/src/meta_standards_converter/atlas_v1/review.py). |
+| 9 | Implemented explicit retention of missing publication text and failed/uncertain review. | Review and fidelity regressions with `not_relevant` filtering. |
+| 10 | Implemented package-list traversal, all-row counts, qualified IDs and overlap reports. | [Benchmark tests](../tests/test_myositis_benchmark.py); missing IDs remain explicit. |
+| 11 | Preserved mixed cohorts and comparators; unsupported sample eligibility and donor counts remain unknown. | Source metadata equality and existing grounded exclusion contracts. |
+| 12 | Implemented unresolved-items output with evidence pointers and intentional skips. | [Offline metrics](../src/benchmark_ThematicAtlases/benchmark_myositis/metrics.py), unresolved report tests. |
+| 13 | Implemented retention of valid partial metadata separately from provider failures and completeness. | Metadata adapter, independent-status and MSC recovery regressions. |
+| 14 | Preserved strict source validation; protocol declarations require authoritative evidence. | Original E-MTAB-2141 undeclared-protocol gap remains unresolved, not filled. |
+| 15 | Enabled series summary/design and reported omitted bounded context. | [AC context tests](../../agentic_curator/tests/test_miniml_metadata_context.py). |
+| 16 | Preserved existing bounded publication retrieval/fallbacks and report text coverage. | Publication-text checkpoints; no inferred full-text availability. |
+| 17 | Implemented one central 65,536 output allowance and removed curator ceilings. | [AC generation tests](../../agentic_curator/tests/test_generation_allowances.py). |
+| 18 | Implemented independent adaptive thinking configuration and reported thinking usage. | Same tests; effective settings persisted per response. |
+| 19 | Implemented truncation correction inside existing attempt limits. | Lower-limit escalation, concise complete JSON at maximum, exhausted-attempt tests. |
+| 20 | Implemented separate transport, finish, parsing, semantic validation and acceptance evidence. | Structured-response tests accept valid `MAX_TOKENS` responses. |
+| 21 | Implemented sanitized diagnostic reasons, correlation/target IDs, attempts and response hashes. | AC diagnostic tests and TA review/system recovery checks; safe envelopes unchanged. |
+| 22 | Implemented compatibility identities and frozen-input replay; original unknown failure causes stay unknown. | Regressions reproduce confirmed classes; parse replay does not claim biological re-evaluation or recovery of missing historical diagnostics. |
+| 23 | Implemented cancellable, deadline-bounded pool acquisition without extra retry loops. | [MSC pool tests](../../meta_standards_converter/tests/test_http_connection_pooling.py), stream cleanup retained. |
+| 24 | Preserved pacing/cooldowns and configured NCBI identity; report actual identity separately by caller. | MSC recovery checks and benchmark identity validation. |
+| 25 | Implemented 0/49/50 target and 6,437-row gates with preserved inventories. | Boundary, expansion, pause/resume and no-truncation tests. |
+| 26 | Retained existing request/preparation reuse; new provider deduplication deferred. | Existing cache-hit telemetry; no measured proof yet that broader reuse preserves identity and provenance. |
+| 27 | Implemented exact-request repetition measurement; model memoization remains disabled. | Request hash includes prompt/options/effective model; per-target validation and side effects unchanged. |
+| 28 | Ontology query optimization deferred pending measured lookup profiles. | Prepared-index reuse and existing lookup diagnostics retained; no speculative query rewrite. |
+| 29 | Measured and repaired repeated companion scans; storage redesign deferred. | [MSC serialization profile](../../meta_standards_converter/docs/codebase.md#harmonized-serialization-cost), byte-identical frozen fragment and 51 regressions. |
+| 30 | Implemented one canonical DEBUG log and concise INFO console. | Structured event/model evidence retained separately; no log evidence discarded. |
+| 31 | Implemented cache-only preflight with independent content verification. | Missing/incompatible indexes fail; no OLS or automatic builds. |
+| 32 | Implemented interval-union active time and separate preparation/repair/wait/validation records. | Overlap regression; nested timings are not summed. |
+| 33 | Implemented process-tree CPU and sampled simultaneous peak RSS. | Sampling interval and missed-child/shared-page limitations included in every measurement. |
+| 34 | Implemented discovery HTTP attempts, provider attempts and logical correction counts separately. | Request traces and operation context correlate scopes; unreported counters stay unknown. |
+| 35 | Implemented visible/thinking/embedding usage and dated list-price estimates. | Missing-usage tests; embedding billing-unit assumption is explicit, not an invoice claim. |
+| 36 | Report inherited indexes, run response cache, preparation hits and provider prompt-cache usage separately. | Cache scopes documented; uninstrumented caches are not reported as zero. |
+| 37 | Refreshed conflicting editable metadata without upgrades; reject conflicting distribution entries. | All 137 observed distribution records consistent after refresh; originals preserved locally. |
+| 38 | Implemented runtime/package/config/cache freezing and mismatch rejection. | Source hashes, revisions, import origins, dirty files and invocation snapshots. |
+| 39 | Added fidelity/recovery regressions and updated consumer golden contracts. | TA/AC/MSC/GSK focused and package checks; historical full-suite waivers not relabeled. |
+| 40 | Report agreement, coverage, failures and uncertainty separately with reference limitations. | Sealed reference provenance; no claim of expert gold labels or matched evidence exposure. |
+| 41 | Reuse the saved query and compare discovered accessions with known eligible references. | Scope is the cited reference inventory, not exhaustive recall. |
+| 42 | Replay frozen failures/expensive work and keep one harmonization worker. | One observational new baseline; broad concurrency experiments remain deferred. |
+| 43 | Preserve unsupported-accession inventory and explicitly unknown sample counts. | Native capability registry; no new repository adapters. |
+
+<a id="reliability-validation"></a>
+## Follow-up validation and execution record
+
+Before launch, focused checks passed for Atlas/MSC contracts (87), TA recovery and
+reporting (131), AC's full suite (744 passed, 8 skipped), MSC provider/recovery
+contracts (81), pool/stream ownership (26), and serialization fidelity (51).
+The benchmark test set continues to grow as reporting boundaries are checked.
+Earlier stale README and hard-coded source-pin assertions are recorded separately
+from implementation failures. Final pins are accepted only after consumer tests.
+Execution revisions and live measurements will be frozen before provider work;
+later documentation commits are not substituted for those execution revisions.
