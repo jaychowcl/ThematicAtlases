@@ -5,7 +5,7 @@ from ThematicAtlases.wrappers.ae import ArrayExpressWrapper
 from ThematicAtlases.wrappers.geo import GEOWrapper
 from meta_standards_converter.runtime_contracts import get_resource_profile
 from meta_standards_converter.sources.contracts import RequestMetrics
-from test_metadata_conversion import Converter, outcome
+from support.metadata_conversion import Converter, outcome
 
 
 @pytest.mark.parametrize('wrapper_type,accession', [(GEOWrapper,'GSE1'),(ArrayExpressWrapper,'E-MTAB-1')])

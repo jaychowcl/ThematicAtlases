@@ -2607,6 +2607,40 @@ material and never an import boundary.
 <a id="test-and-verification-status"></a>
 ## Test And Verification Status
 
+Run from the repository root with its installed environment:
+
+```bash
+python -m pytest                 # ordinary offline tests
+python -m pytest --full          # all offline tests; required before integration
+python -m pytest --full -m acceptance  # only the expensive acceptance scenarios
+```
+
+Default collection deselects `acceptance`, even when a file or `-m acceptance`
+is explicitly selected. `--full` includes those cases; it does not enable
+external services. Existing provider tests still require both their `live_api`
+marker and `RUN_LIVE_API_TESTS=1`. Keep that variable unset for offline runs.
+`tests/test_suite_selection.py` checks real pytest collection for quick/full,
+marker filtering, and the live-provider boundary where supported.
+
+Use feature tests for rules, boundaries and failures; workflow tests for small
+scenarios with real components and faked external services; acceptance tests
+for full frozen studies/corpora; and repository checks for packaging,
+dependency provenance, documentation links, supported APIs and attribution.
+Shared builders live in `tests/support/`; immutable source/expected fixtures
+retain their existing locations and bytes. Historical pass counts and prose
+are evidence, not assertions about current behavior. Test each public boundary
+even when another repository validates similar inputs.
+
+Feature and workflow test names remain stable. Shared converter outcomes,
+checkpoint components, file hashes, Atlas documents and provider doubles moved
+from other test modules to `tests/support/`. `tests/checkpoint_fixtures.py`
+continues to provide the existing checkpoint payload builder. Tests no longer
+import helpers from other test modules. Checkpoint invalidation, cancellation,
+review grounding, source identity and rollback remain independent coverage.
+There are currently no `acceptance` cases in TA; quick and full select the same
+offline behaviors. README/API/link checks remain, without requiring a historic
+pass count or date.
+
 The deterministic gate reported `723 passed, 4 skipped` on 2026-08-25. Tests cover an offline real-component Atlas system workflow, empty and nested outputs, summaries, strict Atlas v1 scalar/list/boolean/integer types, opt-in trace checkpoints and path safety, persisted runtime provenance/resource profiles, canonical exact resume selection, SQLite durability/fingerprints, atomic concurrent event allocation, selective retry atomicity, review-decision run/source validation and selective checkpoint invalidation, terminal/retryable harmonization reuse, cache invalidation across complete harmonization execution identities, v3-only MINiML validation and canonical 3.0 transport, harmonized summary projection from `hz_*` groups, archive copy/publication/fsync/cleanup failures, transient SQLite-sidecar races, durable archive mutation rejection, actionable-frontier limits for all four workers, legacy transport-checkpoint recovery, deterministic graph batch splitting and singleton isolation, cooperative cancellation during pre-claim scans and in-flight work, shared cross-process HTTP/model pacing and cooldowns, Retry-After persistence, metadata/review read-only reuse, canonical sidecar-to-main checkpoint reuse, metadata audit/typed repair artifacts, grounded direct review, interruption and item-level resume across providers, method-owned query generation, credential preflight, immutable repository capability routing, status 2.0 propagation, resource profile/CLI overrides, safe error persistence, bounded external-DTD XML parsing, compressed-response/redirect/aggregate limits, GEO filtering, publication review, configurable/cached/parallel ontology harmonization, CLI forwarding, repository resolution, packaged recall references, resumable reviewer hydration, source-faithful metadata retention, privacy-safe diagnostics, and trace-free thematic-review benchmarking. Network, HTTP/socket, subprocess, model, Docker, and nf-core effects are blocked or replaced by default.
 
 Useful checks:

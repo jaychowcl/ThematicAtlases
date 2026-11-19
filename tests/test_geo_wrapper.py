@@ -1,4 +1,3 @@
-import json
 import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -9,10 +8,8 @@ import pytest
 from ThematicAtlases.checkpoint import CheckpointStore
 from ThematicAtlases.integrations import geo as geo_module
 from ThematicAtlases.wrappers.geo import GEOWrapper
-from ThematicAtlases.wrappers.enrichment import RetryTags
-from ThematicAtlases.trace import DevTraceWriter
-from ThematicAtlases.miniml_boundary import checkpoint_payload
-from meta_standards_converter.miniml import MINiMLCodec
+
+from support.geo_wrapper import FakeGEOWrapper, v2_package
 
 
 def invalid_reference_package(accession: str = "GSE1") -> dict:
@@ -23,19 +20,6 @@ def invalid_reference_package(accession: str = "GSE1") -> dict:
         "channel": [],
     }]
     return value
-
-
-def v2_package(accession: str = "GSE1") -> dict:
-    return {
-        "miniml_schema_version": "3.1",
-        "source": {"format": "GEO MINiML"},
-        "database": [],
-        "organization": [],
-        "contributor": [],
-        "platform": [],
-        "sample": [],
-        "series": {"iid": accession, "accession": [{"value": accession}]},
-    }
 
 
 class FakeResponse:
@@ -57,39 +41,6 @@ class FakeResponse:
             raise requests.HTTPError(response=self)
 
 
-class FakeGEOWrapper(GEOWrapper):
-    accessions: list[str] = []
-    metadata_calls: list[str] = []
-    accessions_to_gse: dict[str, str | None] = {
-        "GSE1": "GSE1",
-        "GSE2": "GSE2",
-        "GSM1": "GSE1",
-        "GDS1": "GSE1",
-        "GPL1": None,
-    }
-    metadata_packages: dict[str, list[dict]] = {
-        "GSE1": [v2_package("GSE1")],
-    }
-
-    def __init__(self, **kwargs):
-        owner = self
-        class InjectedConverter:
-            def convert(self, accession, **options):
-                from meta_standards_converter.converters.unified.contracts import ConversionBatchResult, ConversionItemResult
-                return ConversionBatchResult([ConversionItemResult("input_1", accession,
-                    execution="succeeded", completeness="complete", validation="valid", status="complete",
-                    payload=owner.metadata_packages_for_test(accession))])
-        super().__init__(converter=InjectedConverter(), **kwargs)
-
-    def get_gse(self, accession: str) -> str | None:
-        self.__class__.accessions.append(accession)
-        return self.accessions_to_gse.get(accession)
-
-    def metadata_packages_for_test(self, gse_accession: str) -> list[dict]:
-        self.__class__.metadata_calls.append(gse_accession)
-        return self.metadata_packages.get(gse_accession, [])
-
-
 def test_geo_wrapper_accepts_an_injected_record_policy() -> None:
     class RecordPolicy:
         @staticmethod
@@ -102,9 +53,6 @@ def test_geo_wrapper_accepts_an_injected_record_policy() -> None:
     assert wrapper._deduplicate_gse_jsons([{"datalink_id": "GSE1"}]) == [
         {"datalink_id": "injected"}
     ]
-
-
-
 
 
 def test_geo_wrapper_uses_optional_ncbi_api_key_from_environment(monkeypatch):
@@ -160,12 +108,6 @@ def test_geo_metadata_resume_skips_completed_gse(tmp_path) -> None:
     assert [record["datalink_id"] for record in result] == ["GSE1", "GSE2"]
 
 
-
-
-
-
-
-
 def test_geo_metadata_checkpoint_rebuilds_latest_publication_provenance(tmp_path) -> None:
     store = CheckpointStore(tmp_path / "resume_state.sqlite")
     wrapper = FakeGEOWrapper()
@@ -199,8 +141,6 @@ def test_geo_metadata_checkpoint_rebuilds_latest_publication_provenance(tmp_path
         {"source": "MED", "epmc_id": "2"},
     ]
     assert "packages" in store.get("metadata_conversion", "geo:GSE1")["payload"]
-
-
 
 
 def test_offline_geo_resume_marks_legacy_metadata_checkpoint_pending(tmp_path) -> None:
@@ -278,16 +218,6 @@ def test_geo_metadata_item_lock_prevents_duplicate_concurrent_downloads(tmp_path
         assert second.result()[0]["metadata_status"] == "available"
 
     assert calls == ["GSE1"]
-
-
-
-
-
-
-
-
-
-
 
 
 def test_collect_accession_metadata_keeps_gse_and_publications() -> None:
@@ -646,18 +576,6 @@ def test_package_gse_accession_extracts_string_series_accession() -> None:
     )
 
 
-
-
-
-
-
-
-
-
-
-
-
-
 def test_collect_accession_metadata_logs_progress_and_stats(caplog) -> None:
     caplog.set_level(logging.INFO, logger=geo_module.logger.name)
 
@@ -673,8 +591,6 @@ def test_collect_accession_metadata_logs_progress_and_stats(caplog) -> None:
     assert "dropped_records=1" in caplog.text
     assert "stage=collect-gse-metadata gse_records=1" in caplog.text
     assert "output_records=1" in caplog.text
-
-
 
 
 def test_deduplicate_gse_jsons_logs_stats(caplog) -> None:

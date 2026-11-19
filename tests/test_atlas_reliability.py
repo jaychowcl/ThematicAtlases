@@ -10,8 +10,8 @@ from ThematicAtlases.harmonizer.harmonizer import AtlasHarmonizer
 from ThematicAtlases.publication.adapter import AtlasDocumentAdapter
 from ThematicAtlases.publication.summary import _scientific_profile
 from meta_standards_converter.atlas_v1 import AtlasV1Reader
-from test_miniml_boundary import package_mapping
-from test_summary import SUCCESS_STATUS
+from support.miniml_boundary import package_mapping
+from support.summary_status import SUCCESS_STATUS
 
 
 def assemble(record, *, review=None, targets=None, status=None):
@@ -226,7 +226,7 @@ def test_verified_provider_fallback_does_not_change_accession_capability():
 
 @pytest.mark.parametrize('version', ['1.0', '1.1'])
 def test_legacy_document_unknown_axes_are_not_inferred(version):
-    from test_atlas_document_v1 import _document
+    from support.atlas_document_v1 import _document
     payload = _document().to_mapping()
     payload['schema_version'] = version
     for dataset in payload['datasets']:

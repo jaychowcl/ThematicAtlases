@@ -1,16 +1,7 @@
 from ThematicAtlases.summary import build_atlas_summary, summary_path
 
+from support.summary_status import SUCCESS_STATUS
 
-SUCCESS_STATUS = {
-    "contract_version": "2.0",
-    "execution": "succeeded",
-    "completeness": "complete",
-    "evidence_confidence": "high",
-    "validation": "valid",
-    "publication": "publishable",
-    "terminal_reason": "harmonization_complete",
-    "errors": [],
-}
 
 NOT_RUN_STATUS = {
     "contract_version": "2.0",

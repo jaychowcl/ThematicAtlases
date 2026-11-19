@@ -1,5 +1,5 @@
 import pytest
-from test_checkpoint_contract_v2 import file_hashes
+from support.checkpoint_files import file_hashes
 from ThematicAtlases.discovery_trace_migration import migrate_pre_graph_discovery_trace
 
 

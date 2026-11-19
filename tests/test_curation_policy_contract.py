@@ -64,7 +64,7 @@ def test_typed_review_does_not_synthesize_policy():
 
 
 def test_review_reconstruction_invalidates_changed_cap(tmp_path):
-    from test_checkpoint_v2_e2e import components
+    from support.checkpoint_workflow import components
     from ThematicAtlases.runtime.views import CheckpointViews
     atlas, *_ = components()
     atlas.create_atlas(query=['fibrosis'], theme='fibrosis', generate_queries=False, dev_trace=True, dev_out_dir=str(tmp_path))

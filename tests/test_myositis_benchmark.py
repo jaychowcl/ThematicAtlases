@@ -455,7 +455,7 @@ def test_reconstruction_uses_checkpoints_without_final_atlas_or_network(monkeypa
 
 
 def test_reconstruction_preserves_frozen_live_input_when_metadata_projection_differs(monkeypatch, tmp_path):
-    from test_metadata_conversion import package
+    from support.metadata_conversion import package
     frozen = {"accessions": [{"datalink_id": "GSE1", "metadata_repository": "geo",
         "metadata_status": "available", "accession_metadata": package("GSE1")}],
         "publication_texts": {}}

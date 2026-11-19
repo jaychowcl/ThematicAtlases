@@ -9,7 +9,7 @@ from meta_standards_converter.provider_issues import ProviderIssue
 from meta_standards_converter.runtime_contracts import SafeErrorEnvelope, RetryCategory
 from ThematicAtlases.integrations.conversion import MetadataConversionAdapter
 from ThematicAtlases.runtime.checkpoint import CheckpointStore
-from test_metadata_conversion import Converter, outcome
+from support.metadata_conversion import Converter, outcome
 
 
 def partial(*, retry_at=None, recovered=False):
@@ -22,7 +22,7 @@ def partial(*, retry_at=None, recovered=False):
 
 
 def test_ordinary_resume_recovers_published_partial_without_explicit_selection(tmp_path):
-    from test_checkpoint_v2_e2e import components
+    from support.checkpoint_workflow import components
     from ThematicAtlases.runtime.views import CheckpointViews
     atlas, epmc, converter, reviewer, harmonizer = components()
     converter.outcomes = iter([partial(), outcome('GSE1')])

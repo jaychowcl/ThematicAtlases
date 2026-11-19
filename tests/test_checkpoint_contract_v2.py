@@ -1,13 +1,9 @@
-import hashlib
 import json
-from pathlib import Path
 import pytest
 from ThematicAtlases.runtime.trace import DevTraceWriter
 from ThematicAtlases.pipeline import validate_stop_after
 
-
-def file_hashes(root):
-    return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in root.rglob('*') if p.is_file()}
+from support.checkpoint_files import file_hashes
 
 
 def test_legacy_trace_is_rejected_before_any_write(tmp_path):

@@ -26,7 +26,20 @@ _LIVE_HOSTS = {
 }
 
 
+pytest_plugins = ["pytester"]
+
+
+def pytest_addoption(parser):
+    parser.addoption(
+        "--full", action="store_true", default=False,
+        help="Include offline acceptance tests; live-provider opt-in is unchanged.",
+    )
+
+
 def pytest_configure(config) -> None:
+    config.addinivalue_line(
+        "markers", "acceptance: complete frozen-corpus or deposited-study reproduction (requires --full)",
+    )
     config.addinivalue_line("markers", "live_api: opt-in public provider contract")
     config.addinivalue_line(
         "markers",
@@ -34,7 +47,11 @@ def pytest_configure(config) -> None:
     )
 
 
-def pytest_collection_modifyitems(items) -> None:
+def pytest_collection_modifyitems(config, items) -> None:
+    if not config.getoption("--full"):
+        acceptance = [item for item in items if item.get_closest_marker("acceptance")]
+        items[:] = [item for item in items if not item.get_closest_marker("acceptance")]
+        config.hook.pytest_deselected(items=acceptance)
     enabled = os.environ.get(_LIVE_ENV) == "1"
     for item in items:
         if item.get_closest_marker("live_api") is None:

@@ -3,7 +3,7 @@ import pytest
 from ThematicAtlases.runtime.trace import DevTraceWriter
 from ThematicAtlases.runtime.views import CheckpointViews
 from ThematicAtlases.integrations.conversion import MetadataConversionAdapter
-from test_metadata_conversion import Converter, outcome
+from support.metadata_conversion import Converter, outcome
 
 
 def test_sqlite_reconstruction_retains_expanded_packages_and_publication_provenance(tmp_path, monkeypatch):
@@ -42,8 +42,8 @@ def test_review_view_resolves_text_and_rejects_stale_text_reference(tmp_path):
 
 @pytest.mark.parametrize('fails', [False, True])
 def test_harmonization_reconstruction_preserves_all_outcomes(tmp_path, fails):
-    from test_checkpoint_v2_e2e import Harmonizer, Credentials
-    from test_metadata_conversion import package
+    from support.checkpoint_workflow import Harmonizer, Credentials
+    from support.metadata_conversion import package
     from ThematicAtlases.harmonizer import AtlasHarmonizer
     provider = Harmonizer()
     if fails:
@@ -66,7 +66,7 @@ def test_harmonization_reconstruction_preserves_all_outcomes(tmp_path, fails):
 
 
 def test_review_reconstruction_drops_decision_when_metadata_input_changes(tmp_path):
-    from test_checkpoint_v2_e2e import components
+    from support.checkpoint_workflow import components
     atlas, *_ = components()
     atlas.create_atlas(query=['fibrosis'], theme='fibrosis', generate_queries=False,
                        dev_trace=True, dev_out_dir=str(tmp_path))
@@ -80,9 +80,9 @@ def test_review_reconstruction_drops_decision_when_metadata_input_changes(tmp_pa
 
 @pytest.mark.parametrize('workflows', [('first', 'second'), ('second', 'first')])
 def test_harmonization_view_selects_latest_matching_input(tmp_path, workflows):
-    from test_checkpoint_v2_e2e import Harmonizer, Credentials
-    from test_metadata_conversion import package
-    from test_system_e2e import SUCCESS_STATUS
+    from support.checkpoint_workflow import Harmonizer, Credentials
+    from support.metadata_conversion import package
+    from support.workflow_status import SUCCESS_STATUS
     from ThematicAtlases.harmonizer import AtlasHarmonizer
     from copy import deepcopy
     class RevisionHarmonizer(Harmonizer):

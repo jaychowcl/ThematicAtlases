@@ -2052,7 +2052,7 @@ def test_snapshot_and_main_metadata_collection_share_accession_lock(tmp_path) ->
     release = threading.Event()
     calls = []
 
-    from test_geo_wrapper import FakeGEOWrapper
+    from support.geo_wrapper import FakeGEOWrapper
     class SlowGeo(FakeGEOWrapper):
         def metadata_packages_for_test(self, gse_accession):
             calls.append(gse_accession)

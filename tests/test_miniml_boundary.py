@@ -17,18 +17,7 @@ from ThematicAtlases.miniml_boundary import (
     checkpoint_packages,
 )
 
-
-def package_mapping(iid: str = "GSE1") -> dict:
-    return {
-        "miniml_schema_version": "3.1",
-        "source": {"format": "test"},
-        "database": [],
-        "organization": [],
-        "contributor": [],
-        "platform": [],
-        "sample": [],
-        "series": {"iid": iid},
-    }
+from support.miniml_boundary import package_mapping
 
 
 def test_canonicalization_accepts_mapping_and_typed_package() -> None:

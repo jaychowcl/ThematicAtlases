@@ -7,24 +7,8 @@ from ThematicAtlases.document_adapter import AtlasDocumentAdapter
 from ThematicAtlases.domain import AtlasDocument, RunStatus
 from ThematicAtlases.filterer import PublicationTextReviewer
 from ThematicAtlases.harmonizer import AtlasHarmonizer
-from meta_standards_converter.runtime_contracts import (
-    CompletenessStatus,
-    EvidenceConfidence,
-    ExecutionStatus,
-    OperationStatusV2,
-    PublicationDisposition,
-    ValidationStatus,
-)
 
-
-SUCCESS_STATUS = OperationStatusV2(
-    execution=ExecutionStatus.SUCCEEDED,
-    completeness=CompletenessStatus.COMPLETE,
-    evidence_confidence=EvidenceConfidence.HIGH,
-    validation=ValidationStatus.VALID,
-    publication=PublicationDisposition.PUBLISHABLE,
-    terminal_reason="harmonization_complete",
-).to_dict()
+from support.workflow_status import SUCCESS_STATUS
 
 
 class FakeEPMC:
