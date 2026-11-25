@@ -319,3 +319,27 @@ def test_projection_maps_source_pointers_after_annotation_insertion():
     result = AtlasDocumentAdapter()._harmonization(details, OperationStatusV2.from_dict(SUCCESS_STATUS), application.document, diagnostics)
     assert not result.targets
     assert result.status.completeness.value == 'partial'
+
+
+@pytest.mark.parametrize('aliases', [{'id': 'group'}, {'target_id': 'group'}, {'id': 'group', 'target_id': 'group'}, {}])
+def test_target_identity_aliases_group_occurrences_and_keep_legacy_unknown(aliases):
+    from ThematicAtlases.publication.summary import native_quality_summary
+    metadata = package_mapping()
+    metadata['sample'] = [{'iid': f'GSM{i}', 'title': 'muscle'} for i in (1, 2)]
+    target = {**aliases, 'occurrences': [{'path': f'/sample/{i}/title'} for i in (0, 1)]}
+    document = assemble({'accession_metadata': metadata}, targets=[target], status=SUCCESS_STATUS)
+    projected = document.datasets[0].harmonization.targets
+    assert len(projected) == 2
+    assert all(t.provenance.get('target_id') == ('group' if aliases else None) for t in projected)
+    quality = native_quality_summary(document)['harmonization_coverage']
+    assert quality['target_groups'] == (1 if aliases else 0)
+    assert quality['occurrences_without_target_id'] == (0 if aliases else 2)
+    AtlasV1Reader().from_mapping(document.to_mapping())
+
+
+def test_conflicting_target_aliases_are_explicitly_unresolved():
+    metadata = package_mapping(); metadata['sample'] = [{'iid': 'GSM1', 'title': 'muscle'}]
+    document = assemble({'accession_metadata': metadata}, targets=[{
+        'id': 'one', 'target_id': 'two', 'path': '/sample/0/title'}], status=SUCCESS_STATUS)
+    assert not document.datasets[0].harmonization.targets
+    assert any('conflicting target identifier aliases' in d.message for d in document.datasets[0].diagnostics)

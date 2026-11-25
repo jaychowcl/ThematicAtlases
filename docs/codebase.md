@@ -3114,3 +3114,30 @@ records are labelled unreviewed candidates; a paused run includes an unresolved
 workload item and never implies a published atlas or evaluated review quality.
 Coverage and unresolved counts remain separate. The historical report field
 `assessed` counts reference assessments, not completed pipeline reviews.
+
+<a id="atlas-correctness-contract"></a>
+### Native target identity and sample-role accounting
+
+**Implemented:** [publication/adapter.py](../src/ThematicAtlases/publication/adapter.py)
+accepts canonical `id` and legacy `target_id` occurrence identifiers. Equal aliases
+are valid; conflicting aliases or multiple retained resolutions are explicit
+`harmonization_projection_unresolved` diagnostics with partial/review-required
+output. The resolved identity remains in existing target provenance and links to
+the unique retained resolution. Source pointer replay, scalar equality and result
+fingerprint checks still govern association; identity repair cannot bypass them.
+Older annotated results need verified frozen-input replay, not a label/path guess.
+
+[publication/summary.py](../src/ThematicAtlases/publication/summary.py) counts
+harmonization groups by `(dataset_id, target_id)`. `occurrences_without_target_id`
+counts legacy occurrences with no recoverable group identity separately. Paths
+are not a substitute for proven groups. `scientific_profile` exposes
+`samples_analysis`, `samples_context` and `samples_total`; profile observations
+still describe all retained native metadata. Source/derived observations remain
+separate, and none of these counters establishes scientific acceptance.
+
+MSC's versioned `extensions.msc_sample_selection` carries role identities and
+selection-time provenance through native metadata/checkpoints. Native metadata
+retains context required for shared experiments. GSK owns eligibility and excludes
+context from analysis exports/inference. Unmarked legacy inputs retain analysis
+semantics. These changes use supported metadata extensions and existing target
+provenance; Atlas top-level schema 1.2 remains unchanged.

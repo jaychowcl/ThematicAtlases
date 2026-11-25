@@ -607,6 +607,11 @@ class AtlasDocumentAdapter:
             for occurrence in occurrences:
                 path = ''
                 try:
+                    identifier = raw.get('id') or raw.get('target_id')
+                    if raw.get('id') and raw.get('target_id') and raw['id'] != raw['target_id']:
+                        raise ValueError('conflicting target identifier aliases')
+                    if identifier is not None and (not isinstance(identifier, str) or not identifier.strip()):
+                        raise ValueError('invalid target identifier')
                     path = str(occurrence.get('pre_hz_label_path') or occurrence.get('path') or
                                occurrence.get('json_path') or occurrence.get('pre_hz_field_path') or '')
                     if not path.startswith('/'):
@@ -635,7 +640,15 @@ class AtlasDocumentAdapter:
                     provenance = {k: deepcopy(raw[k]) for k in
                         ('source', 'target_derivation', 'derivation_type', 'derivation', 'review_state',
                          'fallback_reason', 'pre_hz_field', 'pre_hz_label') if k in raw}
-                    provenance.update(target_id=raw.get('id'), occurrence=deepcopy(dict(occurrence)))
+                    provenance.update(target_id=identifier, occurrence=deepcopy(dict(occurrence)))
+                    resolutions = [r for r in details.get('harmonization_resolutions', [])
+                                   if isinstance(r, Mapping) and identifier and (r.get('id') or r.get('target_id')) == identifier]
+                    if len(resolutions) > 1:
+                        raise ValueError('ambiguous retained target resolutions')
+                    if len(resolutions) == 1 and resolutions[0].get('id') and resolutions[0].get('target_id') and resolutions[0]['id'] != resolutions[0]['target_id']:
+                        raise ValueError('conflicting target identifier aliases in retained resolution')
+                    if len(resolutions) == 1:
+                        provenance['resolution'] = deepcopy(dict(resolutions[0]))
                     provenance['original_pointer'] = original_pointer
                     if source_provenance:
                         provenance['source_sha256'] = source_provenance['source_sha256']

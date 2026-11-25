@@ -490,3 +490,9 @@ Use `--query <keyword>` when the id is unknown.
 - [Myositis merge-review repairs](myositis-case-study.md#merge-review-repairs): historical review fidelity, study-scoped sample inventory, diagnostic sink failures, offline compatibility verification and preserved benchmark execution revisions.
 
 - [Model diagnostic attribution](codebase.md#model-diagnostic-attribution): publication/accession/target context, call IDs, safe errors, validation evidence, failed review attempts, unscored ambiguous agreement, phase lifecycle logs and whole-conversion versus transport retries.
+
+- id: atlas-correctness-contract
+  title: [Native target identity and sample-role accounting](codebase.md#atlas-correctness-contract)
+  anchor: atlas-correctness-contract
+  purpose: Canonical/legacy target IDs, conflict diagnostics, retained resolution joins and analysis/context/total sample counts.
+  keywords: id, target_id, target groups, occurrences_without_target_id, msc_sample_selection, source fidelity, scientific acceptance

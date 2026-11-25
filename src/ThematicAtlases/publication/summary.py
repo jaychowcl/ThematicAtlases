@@ -92,6 +92,9 @@ def _scientific_profile(accessions: list[dict]) -> dict:
     missing_identifiers = 0
     unresolved_identifiers = 0
     samples_total = 0
+    samples_analysis = 0
+    samples_context = 0
+    from meta_standards_converter.miniml import sample_role
 
     packages = ((accession, package) for accession in accessions
                 for package in metadata_packages(accession.get('accession_metadata')))
@@ -106,6 +109,10 @@ def _scientific_profile(accessions: list[dict]) -> dict:
             if not isinstance(sample, dict):
                 continue
             samples_total += 1
+            if sample_role(metadata, sample.get("iid")) == "context":
+                samples_context += 1
+            else:
+                samples_analysis += 1
             identifier = sample_identity(sample, accession, package=metadata)
             if identifier:
                 identifiers[identifier] += 1
@@ -146,6 +153,9 @@ def _scientific_profile(accessions: list[dict]) -> dict:
 
     return {
         "samples_total": samples_total,
+        "samples_analysis": samples_analysis,
+        "samples_context": samples_context,
+        "sample_role_basis": "Unmarked legacy samples are analysis; context preserves shared experiments and is not RNA eligibility.",
         "distinct_sample_identifiers": len(identifiers),
         "sample_rows_without_identifiers": missing_identifiers,
         "sample_rows_with_unresolved_identity": unresolved_identifiers,
@@ -310,7 +320,7 @@ def native_quality_summary(document):
     publications = {p.publication_id: p for p in document.publications}
     counts = dict(retained_candidates=len(document.datasets), validated_relevant=0,
                   uncertain=0, failed_review=0, unreviewed=0, not_relevant=0)
-    targets = matched = unresolved = 0
+    targets = matched = unresolved = missing_ids = 0
     groups = set()
     for dataset in document.datasets:
         reviews = [publications[key].review for key in dataset.publication_ids]
@@ -337,14 +347,18 @@ def native_quality_summary(document):
             for target in dataset.harmonization.targets:
                 targets += 1
                 matched += target.match is not None
-                groups.add((dataset.dataset_id, target.provenance.get('target_id') or target.path))
+                identifier = target.provenance.get('target_id')
+                if identifier:
+                    groups.add((dataset.dataset_id, identifier))
+                else:
+                    missing_ids += 1
         unresolved += sum(d.code == 'harmonization_projection_unresolved' for d in dataset.diagnostics)
     return {
         'dataset_review_counts': counts,
         'dataset_review_basis': 'Successful valid accession-specific qualifies decisions across linked reviews; publication relevance alone is insufficient. Uncertain, absent, conflicting or failed decisions prevent acceptance. This is not independently measured scientific accuracy.',
         'completed_dataset_count_basis': 'Legacy processing phase count; consult operation statuses and coverage for output quality.',
         'harmonization_coverage': {'projected_target_occurrences': targets, 'matched_occurrences': matched,
-            'target_groups': len(groups), 'unresolved_occurrences': unresolved,
+            'target_groups': len(groups), 'occurrences_without_target_id': missing_ids, 'unresolved_occurrences': unresolved,
             'match_fraction_of_projected': matched / targets if targets else None,
             'accuracy': None, 'accuracy_basis': 'Requires independently reviewed reference matches.'},
         'scientific_profile': _scientific_profile([{'datalink_id': d.dataset_id, 'accession_metadata': d.metadata}
