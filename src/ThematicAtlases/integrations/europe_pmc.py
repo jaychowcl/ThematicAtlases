@@ -44,8 +44,8 @@ DATASET_DATALINK_CATEGORIES = {
 PREPRINT_API_URL = "https://api.biorxiv.org/details/{server}/{doi}/na/json"
 PREPRINT_DOI_PREFIXES = ("10.1101/", "10.64898/")
 PREPRINT_JATS_HOSTS = frozenset({"www.biorxiv.org", "www.medrxiv.org"})
-PUBLICATION_TEXT_CONTRACT_VERSION = 3
-FULLTEXT_ACCESSION_CONTRACT_VERSION = 2
+PUBLICATION_TEXT_CONTRACT_VERSION = 4
+FULLTEXT_ACCESSION_CONTRACT_VERSION = 3
 
 
 def _periodic_progress(position: int, total: int) -> bool:
@@ -336,6 +336,13 @@ class EuropePMCWrapper:
                         global_limit=max_publications,
                         global_collected=raw_publication_count,
                     )
+                    if (not payload.get("complete_page")
+                            and len(page_publications) < self._request_settings["page_size"]
+                            and (remaining is None or remaining > len(page_publications))):
+                        # Older versions persisted only the capped portion of
+                        # a page. Re-fetch that page, using the previous cursor,
+                        # before continuing beyond its proven cached prefix.
+                        break
                     publications.extend(page_publications[:remaining])
                     added = min(
                         len(page_publications),
@@ -455,7 +462,7 @@ class EuropePMCWrapper:
 
                 page_publications = [
                     self._publication_from_hit(query=query, hit=hit)
-                    for hit in page_hits
+                    for hit in hits
                 ]
 
                 collected_hits += len(page_hits)
@@ -470,6 +477,8 @@ class EuropePMCWrapper:
                         "available",
                         payload={
                             "query": query,
+                            "complete_page": True,
+                            "request_cursor": cursor,
                             "publications": page_publications,
                             "total_hits": total_hits,
                             "next_cursor": next_cursor,
@@ -1151,9 +1160,7 @@ class EuropePMCWrapper:
 
     @staticmethod
     def _close_response(response) -> None:
-        close = getattr(response, "close", None)
-        if callable(close):
-            close()
+        RequestPolicy._close(response)
 
     def _datalinks_xml_to_json(self, text: str) -> dict:
         root = parse_xml(text, max_bytes=self.resource_profile.max_xml_bytes)
@@ -1331,42 +1338,63 @@ class EuropePMCWrapper:
             max_bytes=self.resource_profile.max_xml_bytes,
         )
         sections = []
-        front = root.find(".//front")
+        fragments = []
+        context = "Text"
 
+        def local(element):
+            return element.tag.rsplit("}", 1)[-1]
+
+        def flush():
+            text = " ".join("".join(fragments).split())
+            fragments.clear()
+            if text:
+                sections.append({"title": context, "text": text})
+
+        def visit(element):
+            nonlocal context
+            old = context
+            tag = local(element)
+            if tag == "ref-list":
+                return  # Bibliographic citations are not article narrative.
+            heading = next((child for child in element if local(child) == "title"), None) if tag == "sec" else None
+            boundary = tag in {"sec", "ack", "notes", "abstract", "article-title", "body", "back"}
+            if boundary:
+                flush()
+                title = "".join(heading.itertext()) if heading is not None else {
+                    "article-title": "Title", "abstract": "Abstract", "ack": "Acknowledgements",
+                    "notes": "Notes", "body": "Text", "back": "Back matter"}.get(tag, tag)
+                context = self._section_title(title=title, fallback=tag)
+            if element.text:
+                fragments.append(element.text)
+            for child in element:
+                if child is not heading:
+                    visit(child)
+                if child.tail:
+                    fragments.append(child.tail)
+            if tag in {"p", "title", "list-item", "table-wrap"}:
+                fragments.append("\n")
+            if boundary:
+                flush()
+                context = old
+
+        # Front narrative only; body/back traversal includes paragraphs outside
+        # sections, nested sections, acknowledgements and data availability.
+        front = next((element for element in root.iter() if local(element) == "front"), None)
         if front is not None:
-            article_title = front.find(".//article-title")
-            abstract = front.find(".//abstract")
-            sections.extend(
-                [
-                    self._xml_section(element=article_title, title="Title"),
-                    self._xml_section(element=abstract, title="Abstract"),
-                ]
-            )
-
-        for selector in (".//body//sec", ".//back//sec"):
-            for section in root.findall(selector):
-                title_element = section.find("title")
-                title = self._section_title(
-                    title=self._text_from_xml_element(element=title_element),
-                    fallback=section.tag,
-                )
-                sections.append(
-                    self._xml_section(
-                        element=section,
-                        title=title,
-                        excluded_children={title_element},
-                    )
-                )
-
-        sections = [
-            section
-            for section in sections
-            if section is not None and section["text"]
-        ]
-
+            def front_narrative(element):
+                if local(element) in {"article-title", "abstract"}:
+                    visit(element)
+                else:
+                    for child in element:
+                        front_narrative(child)
+            front_narrative(front)
+        for element in root:
+            if local(element) in {"body", "back"}:
+                visit(element)
+        flush()
         if not sections:
-            fallback_text = self._text_from_xml_element(element=root)
-            sections = [{"title": "Text", "text": fallback_text}] if fallback_text else []
+            visit(root)
+            flush()
 
         text = "\n\n".join(
             [

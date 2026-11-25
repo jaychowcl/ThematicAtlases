@@ -80,6 +80,11 @@ class AtlasRunLifecycle:
             for record in result.get("accessions", [])
             if isinstance(record, dict)
         )
+        failed = failed or any(
+            isinstance(text, dict) and isinstance(text.get('agentic_curator'), dict)
+            and (text['agentic_curator'].get('review_status') in {'failed', 'not_run', 'unreviewed'}
+                 or (text['agentic_curator'].get('status') or {}).get('execution') in {'failed', 'degraded', 'not_run'})
+            for text in result.get('publication_texts', {}).values())
         incomplete = bool(
             checkpoint_store is not None and checkpoint_store.has_incomplete()
         )
@@ -239,7 +244,6 @@ class AtlasRunLifecycle:
             publication = payload.get("publication") or {}
             if (
                 payload.get("contract_version") == PUBLICATION_TEXT_CONTRACT_VERSION
-                or publication.get("full_text_status") != "unavailable"
             ):
                 continue
             checkpoint_store.put(
@@ -248,7 +252,7 @@ class AtlasRunLifecycle:
                 item["ordinal"],
                 "retryable_error",
                 payload=payload,
-                error="stale publication-text contract; retry known PMCID fetch",
+                error="stale publication-text contract; re-extract full narrative evidence",
                 error_type="StaleCheckpointContract",
                 failure_category="contract_upgrade",
             )

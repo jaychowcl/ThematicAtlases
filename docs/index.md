@@ -31,7 +31,7 @@ Use `--query <keyword>` when the id is unknown.
   anchor: workflow-checkpoints-v2
   recovery: Structured MSC provider_issue reasons, verified ENA fallback, terminal BioStudies access denial, valid partial output, automatic partial-study resume, cooldowns, latest-attempt selection and manual recovery.
   purpose: Current whole-conversion recovery, combined text/extraction, read-only SQLite reconstruction, partial retries, trace admission and worker roots.
-  keywords: Converter.convert, metadata_conversion, debug_snapshots, publication_text, text_ref, pipeline_position, partial metadata, migration required, forks, benchmarks, golden fixtures, stale review inputs
+  keywords: Converter.convert, metadata_conversion, debug_snapshots, publication_text, text_ref, pipeline_position, partial metadata, migration required, forks, benchmarks, golden fixtures, stale review inputs, active queries, pagination caps, canonical fingerprints, activity lock, terminal worker eligibility, degraded retry
 
 ## Canonical architecture routes
 
@@ -197,7 +197,7 @@ Use `--query <keyword>` when the id is unknown.
   title: [AtlasDocumentAdapter](codebase.md#type-atlas-document-adapter)
   anchor: type-atlas-document-adapter
   purpose: Internal anti-corruption boundary for strict Atlas v1 projection, lossless MINiML metadata transport, evidence envelopes, and provider harmonization targets.
-  keywords: AtlasDocumentAdapter, assemble, to_legacy, accessions, MSC MINiML 3.0/3.1, canonical JSON, strict validation, publication_texts, hz fields, harmonization patch, ontology_lookup, v1 projection
+  keywords: AtlasDocumentAdapter, assemble, to_legacy, accessions, MSC MINiML 3.0/3.1, canonical JSON, strict validation, publication_texts, hz fields, harmonization patch, source_provenance, source_pointer_map, unresolved targets, ontology_lookup, v1 projection
 
 - id: type-atlas-run-store
   title: [AtlasRunStore](codebase.md#type-atlas-run-store)

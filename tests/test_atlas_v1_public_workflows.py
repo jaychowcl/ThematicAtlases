@@ -141,10 +141,10 @@ def test_create_atlas_returns_v2_and_publishes_derived_summary(tmp_path):
     )
 
     document = AtlasDocument.from_mapping(result)
-    assert document.run.status.value == "complete"
+    assert document.run.status.value == "partial"  # Stub supplies no required review.
     assert document.datasets[0].status.value == "harmonized"
     summary = json.loads((tmp_path / "atlas.summary.json").read_text())
-    assert summary == {
+    expected_legacy_counts = {
         "atlas_id": document.atlas.atlas_id,
         "atlas_path": str(output),
         "completed_dataset_count": 1,
@@ -157,6 +157,9 @@ def test_create_atlas_returns_v2_and_publishes_derived_summary(tmp_path):
         "unsupported_accession_repository_counts": {},
         "unsupported_accessions_path": None,
     }
+    assert {key: summary[key] for key in expected_legacy_counts} == expected_legacy_counts
+    assert summary["dataset_review_counts"]["retained_candidates"] == 1
+    assert summary["harmonization_coverage"]["accuracy"] is None
 
 
 def test_create_atlas_isolates_unsupported_accessions_and_writes_explicit_report(
@@ -332,7 +335,7 @@ def test_traced_create_records_normalized_lifecycle_and_final_artifact_roles(tmp
     store = AtlasRunStore(run_dir / "atlas_run.sqlite3")
 
     run = store.get_run(run_dir.name)
-    assert run["status"] == "complete"
+    assert run["status"] == "partial"  # Same missing review with tracing enabled.
     assert {item["role"] for item in store.artifacts(run_dir.name)} == {
         "final_atlas",
         "retry_report",

@@ -197,6 +197,14 @@ class HarmonizationStage:
                         }
                         continue
 
+                    if "source_provenance" not in harmonization and harmonization.get("harmonization_patch"):
+                        from meta_standards_converter.miniml import apply_miniml_harmonization_patch_with_provenance
+                        try:
+                            replay = apply_miniml_harmonization_patch_with_provenance(item["metadata"], harmonization["harmonization_patch"])
+                            if replay.document == harmonization["miniml_json"]:
+                                harmonization["source_provenance"] = replay.provenance()
+                        except (ValueError, TypeError, KeyError):
+                            pass  # Projection reports unproven legacy associations.
                     status = stage_owner._validated_operation_status(harmonization).to_dict()
                     record["accession_metadata"] = harmonization["miniml_json"]
                     record["ontology_harmonization_run_status"] = "completed"
@@ -230,6 +238,7 @@ class HarmonizationStage:
                         details[index]["controls"] = harmonization["controls"]
                     for field in (
                         "harmonization_patch",
+                        "source_provenance",
                         "pending_review",
                         "extension_registry",
                         "review_required",

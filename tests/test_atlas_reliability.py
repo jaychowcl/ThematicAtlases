@@ -56,10 +56,35 @@ def test_unresolvable_projection_never_fabricates_raw_values(target):
     assert any(d.code == 'harmonization_projection_unresolved' for d in dataset.diagnostics)
 
 
+@pytest.mark.parametrize('enabled', [True, False])
+def test_missing_required_review_without_publication_links_is_partial(enabled):
+    document = AtlasDocumentAdapter().assemble({'accessions': [{'datalink_id': 'GSE1',
+        'metadata_repository': 'geo', 'accession_metadata': package_mapping()}]},
+        atlas_metadata={}, run_id='test', created_at='today', theme='fibrosis',
+        config={'thematic_review': enabled}, run_status=RunStatus.COMPLETE)
+    assert document.run.status is (RunStatus.PARTIAL if enabled else RunStatus.COMPLETE)
+
+
 def test_missing_raw_value_can_be_resolved_from_verified_pointer():
     document = assemble({'accession_metadata': {'sample': [{'title': 'muscle'}]}},
                         targets=[{'path': '/sample/0/title'}], status=SUCCESS_STATUS)
     assert document.datasets[0].harmonization.targets[0].raw_value == 'muscle'
+
+
+def test_identity_projection_retains_original_document_fingerprint():
+    import hashlib
+    import json
+    metadata = {'sample': [{'title': 'muscle'}]}
+    document = assemble({'accession_metadata': metadata}, targets=[{'path': '/sample/0/title'}], status=SUCCESS_STATUS)
+    provenance = document.datasets[0].harmonization.targets[0].provenance
+    assert provenance['source_sha256'] == hashlib.sha256(json.dumps(metadata, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()).hexdigest()
+    assert provenance['source_fingerprint_basis'] == 'unannotated_source_json'
+
+
+def test_projection_without_metadata_cannot_prove_a_declared_raw_value():
+    document = assemble({'accession_metadata': None}, targets=[{'path': '/sample/0/title', 'raw_value': 'muscle'}], status=SUCCESS_STATUS)
+    assert not document.datasets[0].harmonization.targets
+    assert document.datasets[0].harmonization.status.completeness.value == 'partial'
 
 
 def test_native_statuses_do_not_confuse_metadata_with_harmonization_failure():
@@ -72,6 +97,22 @@ def test_native_statuses_do_not_confuse_metadata_with_harmonization_failure():
     assert record['metadata_status'] == 'available'
     assert record['accession_repository'] == 'geo'
     assert record['accession_metadata'] == {'accession': 'GSE1'}
+
+
+def test_alias_payload_replacement_preserves_canonical_accession_capability():
+    first = {'datalink_id': 'GSE1', 'accession_repository': 'geo', 'metadata_repository': 'geo',
+             'metadata_status': 'partial', 'accession_metadata': {'series': {'iid': 'GSE1'}},
+             'verified_accession_aliases': ['E-MTAB-1']}
+    later = {'datalink_id': 'E-MTAB-1', 'accession_repository': 'arrayexpress', 'metadata_repository': 'ena',
+             'metadata_status': 'available', 'accession_metadata': {'series': {'iid': 'E-MTAB-1'}},
+             'metadata_conversion': {'attempt_id': 'winner', 'outcome': {'validation': 'valid'}}}
+    merged, = AtlasCollector()._deduplicate_repository_aliases([first, later])
+    assert merged['datalink_id'] == 'GSE1'
+    assert merged['accession_repository'] == 'geo'
+    assert merged['metadata_repository'] == 'ena'
+    assert merged['metadata_conversion'] == later['metadata_conversion']
+    assert merged['accession_metadata'] == later['accession_metadata']
+    assert AtlasHarmonizer()._eligibility_reason(merged) is None
 
 
 def test_publication_link_is_not_a_completed_review():
@@ -246,3 +287,35 @@ def test_partial_metadata_status_retains_safe_latest_failure():
     status = document.datasets[0].metadata_status
     assert status.execution.value == 'degraded'
     assert status.errors[0].error_type == 'TimeoutError'
+
+
+def test_projection_maps_source_pointers_after_annotation_insertion():
+    from meta_standards_converter.miniml import (MINiMLHarmonizationPatch,
+        apply_miniml_harmonization_patch_with_provenance, miniml_source_fingerprint)
+    from meta_standards_converter.runtime_contracts import OperationStatusV2
+    source = package_mapping()
+    source['sample'] = [{'iid': 'GSM1', 'channel': [{'characteristics': [
+        {'name': 'sex', 'value': 'Male'}, {'name': 'cohort', 'value': 'Human ADPKD kidney'}]}]}]
+    patch = MINiMLHarmonizationPatch(base_sha256=miniml_source_fingerprint(source), adds=({
+        'path': '/sample/0/channel/0/characteristics/0',
+        'harmonized_value': {'field': 'sex', 'value': 'male', 'term_source_ref': 'NCIT',
+                             'term_accession_number': 'NCIT:C20197', 'hierarchy_depth': 0}},))
+    application = apply_miniml_harmonization_patch_with_provenance(source, patch)
+    pointer = '/sample/0/channel/0/characteristics/1/value'
+    details = {'source_provenance': application.provenance(), 'harmonization_targets': [
+        {'id': label, 'pre_hz_label': label, 'derivation': 'split',
+         'occurrences': [{'pre_hz_label_path': pointer}]} for label in ('ADPKD', 'kidney')]}
+    diagnostics = []
+    result = AtlasDocumentAdapter()._harmonization(details, OperationStatusV2.from_dict(SUCCESS_STATUS), application.document, diagnostics)
+    assert not diagnostics
+    assert len(result.targets) == 2
+    for target in result.targets:
+        assert target.raw_value == 'Human ADPKD kidney'
+        assert target.path == application.source_pointer_map[pointer]
+        assert target.provenance['original_pointer'] == pointer
+        assert target.provenance['source_sha256'] == application.source_sha256
+    # A legacy annotation-bearing export without frozen input cannot prove association.
+    details.pop('source_provenance')
+    result = AtlasDocumentAdapter()._harmonization(details, OperationStatusV2.from_dict(SUCCESS_STATUS), application.document, diagnostics)
+    assert not result.targets
+    assert result.status.completeness.value == 'partial'

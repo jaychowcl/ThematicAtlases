@@ -48,29 +48,53 @@ class CheckpointViews:
         return cls(SnapshotStore(directory), manifest)
 
     def resolved_queries(self):
+        configuration = (self.store.get_meta('run_fingerprint') or {}).get('configuration', {})
+        if 'query' in configuration:
+            return list(configuration['query'] or [])
         key = self.store.get_meta("resolved_query_key")
         saved = self.store.get("query_generation", key) if key else None
         return list((saved or {}).get("payload", {}).get("queries", self.manifest.get("query") or []))
 
     def publications(self):
         from ThematicAtlases.integrations.europe_pmc import EuropePMCWrapper
-        publications = [deepcopy(publication) for page in self.store.items('search_pages')
-            if page['status'] == 'available'
-            for publication in (page.get('payload') or {}).get('publications', [])]
-        return EuropePMCWrapper()._deduplicate_publications(publications,
-            include_query_list=len(self.resolved_queries()) > 1 or len(self.store.items('search_queries')) > 1)
+        configuration = (self.store.get_meta('run_fingerprint') or {}).get('configuration')
+        active = self.store.get_meta('active_discovery_configuration')
+        queries = self.resolved_queries()
+        pages = [page for page in self.store.items('search_pages') if page['status'] == 'available']
+        if configuration is None and active is not None:
+            configuration = active
+            queries = active['queries']
+        if configuration is None and active is None:
+            publications = [deepcopy(p) for page in pages for p in (page.get('payload') or {}).get('publications', [])]
+        else:
+            configuration = configuration or self.manifest
+            limits = configuration.get('max_publications_per_query') or [None] * len(queries)
+            remaining = configuration.get('max_publications')
+            publications = []
+            for query, cap in zip(queries, limits):
+                prefix = hashlib.sha256(query.encode()).hexdigest() + ':'
+                rows = [deepcopy(p) for page in sorted(pages, key=lambda p: p['key'])
+                        if page['key'].startswith(prefix)
+                        for p in (page.get('payload') or {}).get('publications', [])]
+                rows = rows[:cap][:remaining]
+                publications.extend(rows)
+                if remaining is not None:
+                    remaining -= len(rows)
+        return EuropePMCWrapper()._deduplicate_publications(publications, include_query_list=len(queries) > 1)
 
     def discovery(self, *, wrapper=None, publications=None):
         from ThematicAtlases.integrations.europe_pmc import EuropePMCWrapper
         wrapper = wrapper or EuropePMCWrapper()
-        rows = [row for item in self.store.items('datalinks') if item['status']=='available'
+        publications = self.publications() if publications is None else publications
+        keys = {f"{p.get('source')}:{p.get('epmc_id')}" for p in publications}
+        bounded = bool(self.store.get_meta("active_discovery_configuration") or self.store.get_meta("run_fingerprint"))
+        rows = [row for item in self.store.items('datalinks') if item['status']=='available' and (not bounded or item['key'] in keys)
                 for row in (item.get('payload') or {}).get('rows', [])]
-        records = [record for item in self.store.items('publication_text')
+        extraction = (self.store.get_meta('active_discovery_configuration') or {}).get('scrape_fulltext_accessions', self.manifest.get('scrape_fulltext_accessions', True))
+        records = [record for item in self.store.items('publication_text') if (not bounded or item['key'] in keys) and extraction
                    for record in (item.get('payload') or {}).get('records', [])]
         graph_owner = wrapper if hasattr(wrapper, "accessions_from_link_graph") else EuropePMCWrapper()
-        graph = graph_owner.accessions_from_link_graph(
-            self.publications() if publications is None else publications,
-            checkpoint_store=self.store, cached_only=True)
+        graph = graph_owner.accessions_from_link_graph(publications, checkpoint_store=self.store, cached_only=True)
         merger = wrapper if hasattr(wrapper, "merge_accessions") else EuropePMCWrapper()
         return merger.merge_accessions(wrapper.accessions_from_datalinks(rows), records, graph)
 
@@ -108,14 +132,20 @@ class CheckpointViews:
         from ThematicAtlases.filterer import AtlasFilterer, PublicationTextReviewer
         filterer = AtlasFilterer()
         texts = {}
+        bounded = bool(self.store.get_meta('active_discovery_configuration') or self.store.get_meta('run_fingerprint'))
+        active_refs = {filterer.publication_text_ref(p) for p in self.publications()} if bounded else None
         for item in self.store.items('publication_text'):
             publication = (item.get('payload') or {}).get('publication') or {}
             ref = filterer.publication_text_ref(publication) or item['key'].removeprefix('ref:')
+            if active_refs is not None and ref not in active_refs:
+                continue
             texts[ref] = {k: publication[k] for k in ('text','text_source','full_text_status') if k in publication}
             texts[ref]['checkpoint_key'] = item['key']
         for item in self.store.items('thematic_review'):
             payload = item.get('payload') or {}
             ref = payload.get('publication_ref')
+            if active_refs is not None and ref not in active_refs:
+                continue
             reference = payload.get('text_ref')
             text = referenced_text(self.store, reference) if reference else None
             if not ref or text is None:
@@ -203,6 +233,14 @@ class CheckpointViews:
                 record.update(ontology_harmonization_run_status=detail['run_status'],
                               ontology_harmonization_status=detail['status'])
                 if detail['run_status'] == 'completed':
+                    if not detail.get('source_provenance') and payload.get('harmonization_patch'):
+                        from meta_standards_converter.miniml import apply_miniml_harmonization_patch_with_provenance
+                        try:
+                            replay = apply_miniml_harmonization_patch_with_provenance(source, payload['harmonization_patch'])
+                            if replay.document == payload['miniml_json']:
+                                detail['source_provenance'] = replay.provenance()
+                        except (ValueError, TypeError, KeyError):
+                            pass
                     record.update(accession_metadata=payload['miniml_json'],
                         ontology_harmonization_review_required=bool(payload.get('review_required')),
                         ontology_harmonization_pending_review=list(payload.get('pending_review') or []))

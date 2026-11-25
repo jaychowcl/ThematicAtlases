@@ -305,30 +305,16 @@ class AtlasCollector:
 
     @staticmethod
     def _merge_alias_record(first: dict, later: dict) -> dict:
-        import hashlib
-        def quality(record):
-            payload = record.get('accession_metadata')
-            encoded = json.dumps(payload, sort_keys=True, default=str)
-            return (bool(payload), record.get('metadata_status') == 'available',
-                    (record.get('metadata_conversion') or {}).get('outcome', {}).get('validation') == 'valid',
-                    len(encoded), hashlib.sha256(encoded.encode()).hexdigest())
-        winner = max((first, later), key=quality)
-        merged = dict(first)
-        for key in ('accession_metadata', 'metadata_status', 'metadata_repository', 'metadata_source', 'metadata_conversion'):
-            if key in winner:
-                merged[key] = winner[key]
-            else:
-                merged.pop(key, None)
+        from ThematicAtlases.wrappers.metadata_records import merge_metadata_evidence
+        merged = merge_metadata_evidence(first, later)
+        if first.get('datalink_id') != later.get('datalink_id'):
+            # Capability belongs to the retained canonical accession, while
+            # metadata_repository and conversion evidence belong to the winner.
+            try:
+                merged['accession_repository'] = RepositoryCapabilityRegistry().for_accession(first['datalink_id']).repository_id
+            except ValueError:
+                merged.pop('accession_repository', None)
         merged['verified_accession_aliases'] = sorted(AtlasCollector._metadata_aliases(first) | AtlasCollector._metadata_aliases(later))
-        alternatives = []
-        for record in (first, later):
-            for candidate in [*(record.get('metadata_alternatives') or []),
-                              {key: record.get(key) for key in ('datalink_id', 'metadata_repository', 'metadata_status', 'accession_metadata')}]:
-                if candidate.get('accession_metadata') and candidate['accession_metadata'] != winner.get('accession_metadata') and candidate not in alternatives:
-                    alternatives.append(candidate)
-        if alternatives:
-            merged['metadata_alternatives'] = alternatives
-            merged['metadata_conflicts'] = True
         publications = []
         for publication in [
             *(first.get("publications") or []),

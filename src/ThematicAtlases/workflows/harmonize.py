@@ -46,6 +46,9 @@ class HarmonizeDatasetsWorkflow:
             created_at=document.run.created_at,
             theme=document.atlas.theme,
             config={
+                # A standalone harmonization does not implicitly configure a
+                # thematic review. Preserve an explicit source requirement.
+                "thematic_review": False,
                 "queries": list(document.run.config.queries),
                 "metadata_repositories": list(
                     document.run.config.metadata_repositories
@@ -56,4 +59,3 @@ class HarmonizeDatasetsWorkflow:
             harmonization_details=details,
         )
         return updated.to_mapping()
-

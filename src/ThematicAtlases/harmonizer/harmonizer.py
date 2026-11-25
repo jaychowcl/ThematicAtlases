@@ -10,7 +10,7 @@ from pathlib import Path
 from agentic_curator.contracts import miniml_source_fingerprint
 from agentic_curator.review_decisions import ReviewDecisionFile
 from ThematicAtlases.checkpoint import failure_category, is_retryable_error
-from meta_standards_converter.miniml import MINiMLCodec
+from meta_standards_converter.miniml import MINiMLCodec, apply_miniml_harmonization_patch_with_provenance
 from meta_standards_converter.runtime_contracts import (
     ExecutionStatus,
     OperationStatusV2,
@@ -120,6 +120,13 @@ class AtlasHarmonizer:
             raise ValueError(
                 "ontology harmonizer did not return a usable terminal result"
             )
+        from agentic_curator.contracts import harmonization_requires_review
+        if status.publication.value == 'publishable' and (
+            harmonization_requires_review(harmonization) or status.errors
+            or status.execution is not ExecutionStatus.SUCCEEDED
+            or status.completeness.value != 'complete' or status.validation.value != 'valid'
+        ):
+            raise ValueError('contradictory provider publication status')
         return status
 
     def _work_key(
@@ -301,6 +308,10 @@ class AtlasHarmonizer:
             **options,
         )
         applied = apply_method(document, result["harmonization_patch"])
+        application = apply_miniml_harmonization_patch_with_provenance(document, result["harmonization_patch"])
+        if application.document != applied:
+            raise ValueError("provider patch application differs from verified MSC replay")
+        result["source_provenance"] = application.provenance()
         verified = codec.decode_many(applied, strict=True)
         encoded = codec.encode_many(verified.packages)
         result["miniml_json"] = encoded[0] if isinstance(metadata, dict) else encoded

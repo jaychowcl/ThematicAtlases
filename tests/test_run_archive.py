@@ -551,3 +551,44 @@ def test_prepare_checkpoint_database_rejects_nonempty_wal_after_close(
 
     with pytest.raises(sqlite3.OperationalError, match="WAL remained non-empty"):
         run_archive._prepare_checkpoint_database(database)
+
+
+@pytest.mark.allow_subprocess
+@pytest.mark.parametrize('operation', ['create_atlas', 'collect_datasets', 'resume', 'amend_queries', 'fork_run'])
+@pytest.mark.parametrize('exit_path', ['complete', 'failure', 'cancel'])
+def test_public_workflow_holds_activity_lock_until_return_or_failure(tmp_path, monkeypatch, operation, exit_path):
+    import subprocess
+    import sys
+    import ThematicAtlases.atlas as module
+    root = tmp_path / 'runs'
+    directory = _trace(root, 'run', tmp_path / 'out.json')
+    atlas = Atlas(metadata={})
+    monkeypatch.setattr(atlas, '_resume_run_directory', lambda **kw: directory)
+    def active(*args, **kwargs):
+        code = 'from ThematicAtlases.runtime.archive import workflow_activity_lock\nimport sys\nwith workflow_activity_lock(sys.argv[1], exclusive=True): pass'
+        attempt = subprocess.run([sys.executable, '-c', code, str(root)], capture_output=True, text=True)
+        assert attempt.returncode != 0, 'another process acquired archive lock during active workflow'
+        # Shared workers remain permitted.
+        attempt = subprocess.run([sys.executable, '-c', code.replace('exclusive=True', 'exclusive=False'), str(root)], capture_output=True, text=True)
+        assert attempt.returncode == 0, attempt.stderr
+        if exit_path == 'cancel': raise KeyboardInterrupt()
+        if exit_path == 'failure': raise RuntimeError('operation failed')
+        return 'finished'
+    if operation == 'fork_run': monkeypatch.setattr(module, 'fork_metadata_trace', active)
+    else:
+        klass = {'create_atlas': module.CreateAtlasWorkflow, 'collect_datasets': module.CollectDatasetsWorkflow,
+                 'resume': module.ResumeAtlasWorkflow, 'amend_queries': module.AmendQueriesWorkflow}[operation]
+        monkeypatch.setattr(klass, 'run', active)
+    options = {'dev_out_dir': str(root)}
+    if operation in {'create_atlas', 'collect_datasets'}: options['dev_trace'] = True
+    if operation in {'resume', 'amend_queries', 'fork_run'}: options['run_id'] = str(directory)
+    if operation == 'fork_run': options['new_run_id'] = 'fork'
+    if operation == 'amend_queries': options.update(queries=['q'], max_publications_per_query=[1])
+    if exit_path == 'complete':
+        assert getattr(atlas, operation)(**options) == 'finished'
+    else:
+        with pytest.raises(KeyboardInterrupt if exit_path == 'cancel' else RuntimeError):
+            getattr(atlas, operation)(**options)
+    with workflow_activity_lock(root, exclusive=True): pass
+    archived = run_archive.archive_existing_runs(dev_out_dir=root, archive_root=tmp_path/'archive', workflow='test')
+    assert archived and not directory.exists()

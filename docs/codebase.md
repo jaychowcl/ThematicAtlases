@@ -3000,6 +3000,55 @@ and partial harmonization coverage. A JSON path is never substituted for a raw
 value. Interpretation and fallback provenance remain evidence, not asserted
 source observations.
 
+Patch application now carries MSC's verified `source_provenance` through AC/TA
+checkpoints. Native exports read literal values from the original scalar map and
+use the mapped final pointer, retaining the original pointer and source fingerprint
+in existing provenance fields. Unannotated legacy identity projections carry an explicit canonical-JSON fingerprint basis. Derived labels remain separate. Legacy annotated
+results require frozen input plus a verified patch replay; absent proof yields an
+unresolved-target diagnostic and partial coverage. The native schema is unchanged.
+
+Create, collect, resume, amendments and forks hold the shared workflow activity
+lock through final publication. Absolute resume paths use their resolved trace
+root. Archive remains exclusive; exceptions and cancellation release activity
+locks, while stale persisted `running` status alone does not prevent archival.
+Canonical `runtime.configuration.workflow_configuration` normalizes defaults and
+`max_review_criteria` across workflow identities and legacy manifest comparisons.
+Amendments invalidate discovery completion and publication shortcuts atomically
+with a recoverable configuration history. Active query order and current limits
+govern cached publication unions; complete pages are reusable, legacy truncated
+pages are refetched when a larger cap needs their missing suffix, and removed
+queries cannot contribute stale text/reviews. Forks preserve source traces and
+reuse upstream discovery/metadata while downstream identity changes require new
+review/harmonization work.
+
+`metadata_work_state` centralizes compatibility, terminal/manual retry and provider
+cooldown eligibility before worker limits are applied. Terminal failures have
+separate reporting. Explicit harmonization retries use AC's stage vocabulary and
+include available degraded checkpoints with recorded errors; old usable payloads
+and attempt history survive requeueing. Healthy unmatched targets are excluded.
+GEO and collector alias merging share whole-record metadata selection, keeping
+the winning conversion evidence, provider fields and diagnostics together. The retained canonical accession keeps its own capability repository when aliases cross providers.
+
+Publication text contract 4 and accession extraction contract 3 traverse JATS
+narrative nodes once, including direct body paragraphs, nested sections, notes
+and acknowledgements, with namespace handling. Bibliographic reference lists are
+excluded. Older text cannot satisfy the corrected extraction/review contract.
+HTTP responses stay owned until successful return; unsuccessful status, headers,
+size checks, interrupted reads and cancellation close them without replacing the
+original failure if cleanup also fails.
+
+All configured stages contribute to run completion, including required thematic
+review and export projection, with or without tracing. Disabled review is valid;
+missing/failed required review produces a partial run. Contradictory publishable
+provider statuses are rejected. Summaries distinguish retained candidates, relevant
+accession-specific qualifying decisions, uncertainty, failed and absent review.
+Publication relevance alone does not count as dataset acceptance. Harmonization coverage is
+reported separately from accuracy, which requires reviewed references. Sample rows,
+unique IDs and overlap remain separate from unknown donor counts. Historical
+comparison exports belong in a separate location with frozen-input hashes; these
+engineering guarantees do not establish scientific accuracy or replace a fresh
+bounded end-to-end pilot with reviewed decisions and matches.
+
 Alias consolidation closes verified connected components, preserves first-seen
 identity/order, and deterministically selects a whole payload by usable content,
 completeness and validation. Conflicting alternatives remain collection evidence;

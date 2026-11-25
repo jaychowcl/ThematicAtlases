@@ -362,3 +362,84 @@ def test_request_policy_accepts_compressed_length_distinct_from_decoded_body():
     ).get("https://example.test/data")
 
     assert returned._content == body
+
+
+@pytest.mark.parametrize('failure', ['status', 'header', 'size', 'body', 'cancel', 'cleanup'])
+def test_streamed_response_closed_on_every_failure(failure):
+    response = StreamingResponse(b'body', {})
+    closed = []
+    def close():
+        closed.append(True)
+        if failure == 'cleanup':
+            raise RuntimeError('cleanup failed')
+    response.close = close
+    if failure in {'status', 'cleanup'}:
+        def raise_status():
+            raise requests.HTTPError('original failure')
+        response.raise_for_status = raise_status
+    if failure == 'header': response.headers['Content-Length'] = 'bad'
+    if failure == 'size': response.headers['Content-Length'] = '65'
+    if failure in {'body', 'cancel'}:
+        def interrupted(**kwargs):
+            raise (KeyboardInterrupt('cancelled') if failure == 'cancel' else requests.ConnectionError('interrupted'))
+        response.iter_content = interrupted
+    policy = RequestPolicy(max_retries=0, request_get=lambda **kw: response,
+                           allowed_hosts={'example.test'}, resource_overrides={'max_xml_bytes': 64})
+    expected = KeyboardInterrupt if failure == 'cancel' else requests.HTTPError if failure in {'status', 'cleanup'} else requests.ConnectionError if failure == 'body' else ResponseSizeLimitError
+    with pytest.raises(expected): policy.get('https://example.test/data')
+    assert closed == [True]
+
+
+@pytest.mark.allow_subprocess
+def test_repeated_http_errors_release_a_single_connection_pool(tmp_path):
+    import subprocess
+    import sys
+    # A child bounds a possible pool deadlock, and permits only its own loopback
+    # server rather than weakening the suite's external-network guard.
+    script = '''
+import socket
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
+from unittest.mock import Mock
+import requests
+from ThematicAtlases.infrastructure import RequestPolicy
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+    def do_GET(self):
+        self.send_response(400)
+        self.send_header('Content-Length', '8')
+        self.end_headers()
+        self.wfile.write(b'rejected')
+    def log_message(self, *args): pass
+server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+connect = socket.socket.connect
+def local_connect(sock, address):
+    assert address == ('127.0.0.1', server.server_port)
+    return connect(sock, address)
+socket.socket.connect = local_connect
+Thread(target=server.serve_forever, daemon=True).start()
+with requests.Session() as session:
+    session.trust_env = False
+    session.mount('http://', requests.adapters.HTTPAdapter(pool_connections=1, pool_maxsize=1, pool_block=True))
+    policy = RequestPolicy(request_get=session.get, max_retries=0, host_gate=Mock(wait=Mock(return_value=0)))
+    url = f'http://127.0.0.1:{server.server_port}/'
+    def validate(value): assert value == url
+    policy._validate_url = validate
+    for _ in range(5):
+        try: policy.get(url)
+        except requests.HTTPError: pass
+        else: raise AssertionError('expected HTTP failure')
+server.shutdown()
+server.server_close()
+'''
+    result = subprocess.run([sys.executable, '-c', script], capture_output=True, text=True, timeout=12)
+    assert result.returncode == 0, result.stderr
+
+
+def test_successful_response_remains_owned_by_caller():
+    response = StreamingResponse(b'body', {})
+    closed = []
+    response.close = lambda: closed.append(True)
+    policy = RequestPolicy(max_retries=0, request_get=lambda **kw: response, allowed_hosts={'example.test'})
+    assert policy.get('https://example.test/data') is response
+    assert closed == []

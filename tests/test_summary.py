@@ -120,3 +120,37 @@ def test_build_atlas_summary_reports_operations_and_scientific_profile() -> None
     assert profile["platform_technologies"] == {"high-throughput sequencing": 1}
     assert profile["observed_characteristics"]["disease"] == {"fibrosis": 1}
     assert profile["harmonized_characteristics"]["disease"] == {"pulmonary fibrosis": 1}
+
+
+def test_native_summary_separates_retention_review_and_match_coverage():
+    from ThematicAtlases.publication.documents import AtlasDocumentService
+    from ThematicAtlases.publication.adapter import AtlasDocumentAdapter
+    from ThematicAtlases.domain import RunStatus
+    records = [{'datalink_id': f'GSE{i}', 'metadata_repository': 'geo', 'publications': [{'pmid': str(i), 'publication_text_ref': str(i)}]} for i in range(1, 5)]
+    reviews = {'1': {'agentic_curator': {'review_status': 'completed', 'judgement': 'relevant', 'confidence': 'high',
+                 'accession_assessments': [{'accession': 'GSE1', 'decision': 'qualifies', 'confidence': 'high',
+                     'criteria': [], 'exclusion_basis': 'none', 'reason': 'Reviewed relevant dataset.'}]}},
+               '2': {'agentic_curator': {'review_status': 'completed', 'judgement': 'unsure'}},
+               '3': {'agentic_curator': {'review_status': 'failed'}}, '4': {}}
+    document = AtlasDocumentAdapter().assemble({'accessions': records, 'publication_texts': reviews}, atlas_metadata={}, run_id='test', created_at='today', theme='fibrosis', config={}, run_status=RunStatus.PARTIAL)
+    summary = AtlasDocumentService.summary(document, None)
+    assert summary['dataset_review_counts'] == {'retained_candidates': 4, 'validated_relevant': 1, 'uncertain': 1, 'failed_review': 1, 'unreviewed': 1, 'not_relevant': 0}
+    assert summary['harmonization_coverage']['accuracy'] is None
+    assert summary['scientific_profile']['biological_donors'] is None
+
+
+def test_publication_relevance_does_not_establish_dataset_acceptance():
+    from ThematicAtlases.publication.summary import native_quality_summary
+    from ThematicAtlases.domain import PublicationReview, Judgement
+    from types import SimpleNamespace
+    from support.workflow_status import SUCCESS_STATUS
+    from ThematicAtlases.runtime_contracts import OperationStatusV2
+    for assessments in [(), ({'accession': 'GSE1', 'decision': 'uncertain', 'confidence': 'high'},),
+                        ({'accession': 'GSE2', 'decision': 'qualifies', 'confidence': 'high'},)]:
+        review = PublicationReview(judgement=Judgement.RELEVANT, confidence='high',
+            status=OperationStatusV2.from_dict(SUCCESS_STATUS), accession_assessments=assessments)
+        document = SimpleNamespace(publications=[SimpleNamespace(publication_id='P1', review=review)],
+            datasets=[SimpleNamespace(dataset_id='GSE1', publication_ids=['P1'], harmonization=None, diagnostics=[], metadata=None)])
+        counts = native_quality_summary(document)['dataset_review_counts']
+        assert counts['validated_relevant'] == 0
+        assert counts['uncertain'] == 1

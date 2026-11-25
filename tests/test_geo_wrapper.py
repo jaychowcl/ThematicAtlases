@@ -923,3 +923,27 @@ def test_get_gse_honors_retry_after(monkeypatch) -> None:
     GEOWrapper(max_retries=1).get_gse("GSM1")
 
     assert sleeps == [3.0]
+
+
+def test_geo_replacement_carries_whole_conversion_and_conflicting_alternatives():
+    from ThematicAtlases.wrappers.geo_records import GEORecordPolicy
+    partial = {'datalink_id': 'GSE1', 'accession_metadata': {'series': {'title': 'partial'}},
+               'metadata_status': 'partial', 'metadata_conversion': {'outcome': {'validation': 'invalid'}, 'attempt_id': 'old'},
+               'metadata_source': 'old', 'accession_repository': 'old', 'metadata_diagnostics': ['old'],
+               'source_datalink_id': 'parent', 'publications': [{'pmid': '1'}]}
+    complete = {**partial, 'accession_metadata': {'series': {'title': 'complete'}}, 'metadata_status': 'available',
+                'metadata_conversion': {'outcome': {'validation': 'valid'}, 'attempt_id': 'new'},
+                'metadata_source': 'new', 'accession_repository': 'geo', 'metadata_diagnostics': [], 'publications': [{'pmid': '2'}]}
+    complete.pop('source_datalink_id')
+    policy = GEORecordPolicy()
+    result, = policy.deduplicate_gse_jsons([partial, complete])
+    for key in ['accession_metadata', 'metadata_conversion', 'metadata_status', 'metadata_source', 'accession_repository', 'metadata_diagnostics']:
+        assert result[key] == complete[key]
+    assert 'source_datalink_id' not in result
+    assert result['metadata_alternatives'][0]['metadata_conversion'] == partial['metadata_conversion']
+    conflicting = {**complete, 'accession_metadata': {'series': {'title': 'another complete'}}}
+    forward, = policy.deduplicate_gse_jsons([complete, conflicting])
+    backward, = policy.deduplicate_gse_jsons([conflicting, complete])
+    assert forward['accession_metadata'] == backward['accession_metadata']
+    assert forward['metadata_conflicts']
+    assert 'parent' not in result.get('verified_accession_aliases', [])

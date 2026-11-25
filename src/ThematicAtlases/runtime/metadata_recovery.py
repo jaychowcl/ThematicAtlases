@@ -74,3 +74,27 @@ def metadata_retry_scope(store):
         yield scope
     finally:
         _active.reset(token)
+
+
+METADATA_ACTIONABLE = frozenset({'pending', 'changed_input', 'manual_retry', 'provider_recovery'})
+
+
+def metadata_work_state(saved, *, compatible, key=None, scope=None, allow_provider_recovery=False):
+    """One eligibility policy for collection and bounded worker selection."""
+    if not saved:
+        return 'pending'
+    if not compatible:
+        return 'changed_input'
+    if scope and (key in scope.attempted or scope.stale(key, saved)):
+        return 'attempted'
+    if retry_at(saved) > time.time():
+        return 'cooldown'
+    if saved.get('status') == 'terminal_error':
+        return 'terminal_error'
+    if saved.get('error_type') == 'ManualRetry':
+        return 'manual_retry'
+    if (scope and scope.allows(key, saved)) or (scope is None and allow_provider_recovery and retryable_provider_issues(saved)):
+        return 'provider_recovery'
+    if saved.get('status') in {'available', 'no_data'} or (saved.get('payload') or {}).get('packages'):
+        return 'reused'
+    return 'pending'

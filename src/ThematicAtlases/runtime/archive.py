@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from functools import wraps
+import inspect
 from datetime import datetime, timezone
 import fcntl
 import hashlib
@@ -96,6 +98,29 @@ def workflow_activity_lock(
             elif nested:
                 # The outer owner controls mode changes and final release.
                 pass
+
+
+def workflow_activity(method):
+    """Keep a public workflow's resolved trace root active through publication."""
+    signature = inspect.signature(method)
+
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        bound = signature.bind(self, *args, **kwargs)
+        bound.apply_defaults()
+        options = bound.arguments
+        trace = options.get('_trace_writer')
+        if method.__name__ in {'resume', 'amend_queries', 'fork_run', 'migrate_discovery_run'}:
+            root = self._resume_run_directory(dev_out_dir=options['dev_out_dir'], run_id=options.get('run_id')).resolve().parent
+        elif trace is not None:
+            root = trace.directory.resolve().parent
+        elif options.get('dev_trace'):
+            root = Path(options['dev_out_dir']).resolve()
+        else:
+            root = None
+        with workflow_activity_lock(root, exclusive=False) if root is not None else nullcontext():
+            return method(self, *args, **kwargs)
+    return wrapped
 
 
 def archive_existing_runs(

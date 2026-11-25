@@ -6,6 +6,21 @@ from ThematicAtlases.integrations.conversion import MetadataConversionAdapter
 from support.metadata_conversion import Converter, outcome
 
 
+def test_active_query_view_excludes_cached_text_and_review_outside_union(tmp_path):
+    import hashlib
+    from ThematicAtlases.runtime.evidence import reference_text
+    trace = DevTraceWriter(str(tmp_path), 'run', {})
+    store = trace.checkpoint_store
+    store.set_meta('active_discovery_configuration', {'queries': ['one'], 'max_publications_per_query': [1]})
+    for query, pmid in [('one', '1'), ('two', '2')]:
+        publication = {'source': 'MED', 'epmc_id': pmid, 'pmid': pmid}
+        store.put('search_pages', hashlib.sha256(query.encode()).hexdigest()+':000001', int(pmid), 'available', payload={'publications': [publication]})
+        reference = reference_text(store, pmid, {**publication, 'text': 'text '+pmid})
+        store.put('thematic_review', 'direct:'+pmid, int(pmid), 'available', payload={
+            'publication_ref': pmid, 'text_ref': reference, 'review': {'review_status': 'completed'}})
+    assert set(CheckpointViews(store).publication_texts()) == {'1'}
+
+
 def test_sqlite_reconstruction_retains_expanded_packages_and_publication_provenance(tmp_path, monkeypatch):
     trace = DevTraceWriter(str(tmp_path), 'run', {})
     store = trace.checkpoint_store

@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 import time
 from uuid import uuid4
-from ThematicAtlases.runtime.metadata_recovery import current_retry_scope, retry_at
+from ThematicAtlases.runtime.metadata_recovery import current_retry_scope, retry_at, metadata_work_state, METADATA_ACTIONABLE
 
 from meta_standards_converter.converters import Converter, PreparationPolicy, RuntimeOptions
 from meta_standards_converter.runtime_contracts import ResourceProfile, get_resource_profile
@@ -56,11 +56,8 @@ class MetadataConversionAdapter:
                 usable = compatible and bool(checkpoint_packages(payload))
                 scope = current_retry_scope(store)
                 automatic = bool(scope and compatible and scope.allows(key, saved))
-                reusable = compatible and (saved["status"] in {"available", "no_data", "terminal_error"}
-                    or (usable and saved.get("error_type") != "ManualRetry"))
-                cooling = compatible and retry_at(saved) > time.time()
-                already_attempted = bool(scope and (key in scope.attempted or (saved and scope.stale(key, saved))))
-                if cached_only or (reusable and not automatic) or cooling or already_attempted:
+                state = metadata_work_state(saved, compatible=compatible, key=key, scope=scope)
+                if cached_only or state not in METADATA_ACTIONABLE:
                     result.extend(self.records(record, saved if compatible else None))
                     continue
                 previous = payload if compatible and checkpoint_packages(payload) else None

@@ -51,7 +51,7 @@ def test_create_and_worker_resolve_the_same_run_and_combined_text_boundary(tmp_p
     root=tmp_path/root_name
     atlas.create_atlas(query=['fibrosis'],theme='fibrosis',generate_queries=False,
         dev_trace=True,dev_out_dir=str(root),stop_after='datalinks')
-    directory=next(root.iterdir())
+    directory=next(p for p in root.iterdir() if (p/"00_run_manifest.json").is_file())
     worker=TraceStageWorker(epmc_wrapper_factory=lambda:epmc)
     args=['worker-snapshot','--dev-out-dir',str(root),'--run-id',directory.name,'--stage','text']
     assert main(args,worker_factory=lambda:worker)==0
@@ -183,3 +183,115 @@ def test_checkpoint_v2_golden_offline_workflows(tmp_path, monkeypatch, scenario)
                   for stage in expected['items']},
     }
     assert actual == {**expected, 'document': golden['documents'][expected['document']]}
+
+
+@pytest.mark.parametrize('overrides', [{'max_review_criteria': 5}, {'review_strategy': 'direct', 'prune_accessions': False}, {'theme': 'new', 'max_review_criteria': 7}])
+def test_fork_resume_normalizes_configuration_and_preserves_source(tmp_path, overrides):
+    from support.checkpoint_files import file_hashes
+    atlas, epmc, converter, reviewer, _ = components()
+    atlas.create_atlas(query=['fibrosis'], theme='fibrosis', generate_queries=False,
+        dev_trace=True, dev_out_dir=str(tmp_path), stop_after='metadata')
+    source = next(p for p in tmp_path.iterdir() if (p/'00_run_manifest.json').is_file())
+    before = file_hashes(source)
+    reviewer.max_criteria = overrides.get('max_review_criteria', 12)
+    fork = atlas.fork_run(dev_out_dir=str(tmp_path), run_id=source.name, new_run_id='fork', overrides=overrides)
+    result = atlas.resume(dev_out_dir=str(tmp_path), run_id=fork.name)
+    assert result['datasets'][0]['dataset_id'] == 'GSE1'
+    assert len(converter.calls) == 1
+    assert {k: file_hashes(source)[k] for k in before} == before
+
+
+@pytest.mark.parametrize('legacy_truncated_page', [False, True])
+def test_public_amend_resume_searches_active_queries_and_reuses_complete_pages(tmp_path, legacy_truncated_page):
+    atlas, epmc, *_ = components()
+    searches = []
+    def search(query, cursor):
+        searches.append((query, cursor))
+        ids = {'one': ['1', '2', '3'], 'two': ['4', '5']}[query]
+        selected = ids[:2] if cursor == '*' else ids[2:]
+        return {'hitCount': len(ids), 'nextCursorMark': 'next' if len(ids) > 2 and cursor == '*' else None,
+            'resultList': {'result': [{'id': i, 'source': 'MED', 'pmid': i, 'pmcid': 'PMC'+i, 'title': 'Fibrosis', 'abstractText': 'GSE1'} for i in selected]}}
+    epmc._search = search
+    atlas.create_atlas(query=['one'], max_publications_per_query=[1], theme='fibrosis', generate_queries=False,
+                      dev_trace=True, dev_out_dir=str(tmp_path))
+    directory = next(p for p in tmp_path.iterdir() if (p/'00_run_manifest.json').is_file())
+    if legacy_truncated_page:
+        from ThematicAtlases.runtime.checkpoint import CheckpointStore
+        store = CheckpointStore(directory/'atlas_run.sqlite3')
+        page = store.items('search_pages')[0]
+        payload = {**page['payload'], 'publications': page['payload']['publications'][:1]}
+        payload.pop('complete_page')
+        store.put('search_pages', page['key'], page['ordinal'], 'available', payload=payload)
+    def amend(queries, caps, expected):
+        atlas.amend_queries(dev_out_dir=str(tmp_path), run_id=directory.name, queries=queries, max_publications_per_query=caps)
+        atlas.resume(dev_out_dir=str(tmp_path), run_id=directory.name)
+        assert [p['pmid'] for p in CheckpointViews.from_directory(directory).publications()] == expected
+    amend(['one', 'two'], [3, 2], ['1', '2', '3', '4', '5'])
+    expected_searches = [('one', '*')] * (2 if legacy_truncated_page else 1) + [('one', 'next'), ('two', '*')]
+    assert searches == expected_searches
+    amend(['two'], [1], ['4'])
+    assert searches == expected_searches
+    amend(['one'], [2], ['1', '2'])
+    assert searches == expected_searches
+    amend(['one', 'two'], [3, 2], ['1', '2', '3', '4', '5'])
+    assert searches == expected_searches
+
+
+def test_amend_resume_recovers_interrupted_manifest_write(tmp_path, monkeypatch):
+    from ThematicAtlases.runtime.trace import DevTraceWriter
+    atlas, epmc, *_ = components()
+    atlas.create_atlas(query=['old'], theme='fibrosis', generate_queries=False,
+        dev_trace=True, dev_out_dir=str(tmp_path))
+    directory = next(p for p in tmp_path.iterdir() if (p/'00_run_manifest.json').is_file())
+    original_write = DevTraceWriter.write
+    def interrupt(self, name, value):
+        if self.directory == directory and name == '00_run_manifest.json':
+            raise KeyboardInterrupt()
+        return original_write(self, name, value)
+    monkeypatch.setattr(DevTraceWriter, 'write', interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        atlas.amend_queries(dev_out_dir=str(tmp_path), run_id=directory.name, queries=['new'], max_publications_per_query=[1])
+    monkeypatch.setattr(DevTraceWriter, 'write', original_write)
+    atlas.resume(dev_out_dir=str(tmp_path), run_id=directory.name)
+    assert CheckpointViews.from_directory(directory).resolved_queries() == ['new']
+    assert len(CheckpointViews.from_directory(directory).publications()) == 1
+
+
+def test_fork_legacy_fingerprint_preserves_manifest_criteria_cap(tmp_path):
+    from ThematicAtlases.runtime.checkpoint import CheckpointStore
+    atlas, _, _, reviewer, _ = components()
+    reviewer.max_criteria = 5
+    atlas.create_atlas(query=['fibrosis'], theme='fibrosis', generate_queries=False,
+        max_review_criteria=5, dev_trace=True, dev_out_dir=str(tmp_path), stop_after='metadata')
+    source = next(p for p in tmp_path.iterdir() if (p/'00_run_manifest.json').is_file())
+    store = CheckpointStore(source/'atlas_run.sqlite3')
+    config = store.get_meta('run_fingerprint')['configuration']
+    config.pop('max_review_criteria')
+    store.amend_fingerprint(config, amendment_id='legacy-fixture')
+    fork = atlas.fork_run(dev_out_dir=str(tmp_path), run_id=source.name, new_run_id='fork')
+    result = atlas.resume(dev_out_dir=str(tmp_path), run_id=fork.name)
+    assert result['datasets'][0]['dataset_id'] == 'GSE1'
+
+
+@pytest.mark.parametrize('trace', [False, True])
+def test_failed_required_review_is_partial_with_or_without_tracing(tmp_path, trace):
+    atlas, _, _, reviewer, _ = components()
+    def fail(**kwargs): raise ValueError('invalid review')
+    reviewer.review_relevancy = fail
+    result = atlas.create_atlas(query=['fibrosis'], theme='fibrosis', generate_queries=False,
+                              dev_trace=trace, dev_out_dir=str(tmp_path))
+    assert result['run']['status'] == 'partial'
+
+
+def test_contract_upgrade_requeues_available_truncated_text_and_invalidates_review(tmp_path):
+    from ThematicAtlases.runtime.trace import DevTraceWriter
+    from ThematicAtlases.runtime.lifecycle import AtlasRunLifecycle
+    from ThematicAtlases.runtime.evidence import referenced_text, text_hash
+    trace = DevTraceWriter(str(tmp_path), 'run', {})
+    trace.checkpoint_store.put('publication_text', 'MED:1', 0, 'available', payload={
+        'contract_version': 3, 'publication': {'text': 'old truncated', 'full_text_status': 'available'},
+        'extraction_complete': True})
+    reference = {'contract_version': 3, 'key': 'MED:1', 'sha256': text_hash('old truncated')}
+    AtlasRunLifecycle.reconcile_checkpoint_contracts(trace.checkpoint_store)
+    assert trace.checkpoint_store.get('publication_text', 'MED:1')['status'] == 'retryable_error'
+    assert referenced_text(trace.checkpoint_store, reference) is None

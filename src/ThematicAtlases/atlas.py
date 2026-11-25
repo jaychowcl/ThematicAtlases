@@ -1,3 +1,4 @@
+from ThematicAtlases.runtime.archive import workflow_activity
 from ThematicAtlases.bootstrap import initialize_atlas, _configured_factory, _json_runtime_provenance
 from ThematicAtlases.workflows.create import CreateAtlasWorkflow
 from ThematicAtlases.workflows.collect import CollectDatasetsWorkflow
@@ -114,6 +115,7 @@ class Atlas:
             debug_snapshots=debug_snapshots,
         )
 
+    @workflow_activity
     def create_atlas(
         self,
         query: list[str] | None = None,
@@ -168,6 +170,7 @@ class Atlas:
             max_review_criteria=max_review_criteria,
         )
 
+    @workflow_activity
     def fork_run(
         self,
         *,
@@ -185,6 +188,7 @@ class Atlas:
             overrides=overrides,
         )
 
+    @workflow_activity
     def migrate_discovery_run(
         self,
         *,
@@ -200,6 +204,7 @@ class Atlas:
             new_run_id=new_run_id,
         )
 
+    @workflow_activity
     def resume(
         self,
         dev_out_dir: str = ".dev",
@@ -224,6 +229,7 @@ class Atlas:
             stop_after,
         )
 
+    @workflow_activity
     def amend_queries(
         self,
         *,
@@ -239,6 +245,7 @@ class Atlas:
             max_publications_per_query=max_publications_per_query,
         )
 
+    @workflow_activity
     def collect_datasets(
         self,
         query: list[str] | None = None,

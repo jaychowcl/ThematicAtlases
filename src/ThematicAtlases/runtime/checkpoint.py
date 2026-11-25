@@ -40,21 +40,19 @@ STAGE_POLICIES = {
     "harmonization": "harmonization",
 }
 
-HARMONIZATION_RETRY_STAGES = frozenset(
-    {
-        "target_checker",
-        "local_lookup",
-        "rag_index_prepare",
-        "rag_query_embedding",
-        "rag_index_search",
-        "rag_judge",
-        "ols_lookup_judge",
-        "field_assignment",
-        "field_assignment_validation",
-        "hierarchy_enrichment",
-        "structured_response_validation",
-    }
-)
+from agentic_curator.contracts import HARMONIZATION_ERROR_STAGES
+
+HARMONIZATION_RETRY_STAGES = HARMONIZATION_ERROR_STAGES
+
+
+def degraded_harmonization_errors(item):
+    if item.get('stage') != 'harmonization' or item.get('status') != 'available':
+        return ()
+    try:
+        status = OperationStatusV2.from_dict((item.get('payload') or {})['status'])
+    except (ValueError, TypeError, KeyError):
+        return ()
+    return status.errors if status.execution is ExecutionStatus.DEGRADED else ()
 
 
 class CheckpointItemLockTimeout(TimeoutError):
@@ -390,6 +388,11 @@ class CheckpointStore:
             )
             return
         if existing.get("sha256") != fingerprint:
+            from ThematicAtlases.runtime.configuration import workflow_configuration
+            manifest_path = self.path.parent / "00_run_manifest.json"
+            manifest = json.loads(manifest_path.read_text()) if manifest_path.is_file() else {}
+            if workflow_configuration(existing['configuration'], manifest=manifest) == workflow_configuration(configuration):
+                return
             raise ValueError(
                 "checkpoint configuration does not match the requested workflow"
             )
@@ -435,7 +438,12 @@ class CheckpointStore:
                     raise ValueError(
                         "amendment_id already exists with a different configuration"
                     )
-                return existing["previous"]
+                if previous.get("sha256") == replacement["sha256"]:
+                    return existing["previous"]
+                # A previously used configuration can become active again.
+                # Retain the first amendment and record this new transition.
+                metadata = {**(metadata or {}), "reactivation_of": amendment_id}
+                amendment_id = f"{amendment_id}-activation-{len(history) + 1}"
 
             amendment = {
                 "amendment_id": amendment_id,
@@ -641,14 +649,14 @@ class CheckpointStore:
             rows = connection.execute(
                 """
                 SELECT * FROM checkpoint_items
-                WHERE status IN ('pending', 'retryable_error', 'terminal_error') OR stage = 'metadata_conversion'
+                WHERE status IN ('pending', 'retryable_error', 'terminal_error') OR stage IN ('metadata_conversion', 'harmonization')
                 ORDER BY stage, ordinal, item_key
                 """
             ).fetchall()
         for row in rows:
             item = self._item(row)
             issues = retryable_provider_issues(item) if item['stage'] == 'metadata_conversion' else []
-            if item['status'] not in {'pending', 'retryable_error', 'terminal_error'} and not issues:
+            if item['status'] not in {'pending', 'retryable_error', 'terminal_error'} and not issues and not degraded_harmonization_errors(item):
                 continue
             stage_report = report["stages"].setdefault(
                 item["stage"], {"counts": {}, "automatic": [], "manual": []}
@@ -662,6 +670,8 @@ class CheckpointStore:
                     "error_type", "failure_category",
                 )
             }
+            if degraded_harmonization_errors(item):
+                detail["errors"] = [error.to_dict() for error in degraded_harmonization_errors(item)]
             retained_conversion = item["stage"] == "metadata_conversion" and bool((item.get("payload") or {}).get("packages")) and item.get("error_type") != "ManualRetry"
             if issues:
                 detail['provider_issues'] = issues
@@ -715,7 +725,7 @@ class CheckpointStore:
                         f"checkpoint item was not found: {stage}:{key}"
                     )
                 partial_conversion = stage == "metadata_conversion" and item["status"] == "available" and (item.get("payload") or {}).get("outcome", {}).get("completeness") == "partial"
-                if item["status"] not in {"terminal_error", "retryable_error"} and not partial_conversion:
+                if item["status"] not in {"terminal_error", "retryable_error"} and not partial_conversion and not degraded_harmonization_errors(item):
                     raise ValueError(
                         f"checkpoint item is not failed: {stage}:{key}"
                     )

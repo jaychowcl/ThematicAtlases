@@ -23,7 +23,9 @@ def reference_text(store, publication_ref, text):
 def referenced_text(store, reference):
     saved = store.get("publication_text", reference.get("key", ""))
     publication = ((saved or {}).get("payload") or {}).get("publication") or {}
-    if not saved or text_hash(publication.get("text")) != reference.get("sha256"):
+    if (not saved or reference.get("contract_version") != PUBLICATION_TEXT_CONTRACT_VERSION
+            or (saved.get("payload") or {}).get("contract_version") != PUBLICATION_TEXT_CONTRACT_VERSION
+            or text_hash(publication.get("text")) != reference.get("sha256")):
         return None
     return {"text": publication.get("text", ""), "text_source": publication.get("text_source", "none"),
             "full_text_status": publication.get("full_text_status", "unavailable"), "checkpoint_key": reference["key"]}

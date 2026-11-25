@@ -11,6 +11,7 @@ from ThematicAtlases.document_adapter import AtlasDocumentAdapter
 from ThematicAtlases.domain import AtlasDocument, RunStatus
 from ThematicAtlases.ports import ArtifactPublisherPort
 from ThematicAtlases.summary import summary_path
+from ThematicAtlases.publication.summary import native_quality_summary
 
 
 class AtlasDocumentService:
@@ -71,6 +72,7 @@ class AtlasDocumentService:
             "publication_count": document.summary.publication_count,
             "completed_dataset_count": document.summary.completed_dataset_count,
             "failed_dataset_count": document.summary.failed_dataset_count,
+            **native_quality_summary(document),
             "unsupported_accession_count": int(
                 unsupported_summary.get("accession_count", 0)
             ),

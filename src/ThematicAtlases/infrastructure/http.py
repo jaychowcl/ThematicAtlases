@@ -174,48 +174,55 @@ class RequestPolicy:
                 self.rate_wait_seconds += delay
                 continue
 
-            if response.status_code in self.retry_statuses and attempt < retry_limit:
-                delay = self.retry_delay(
-                    response,
-                    attempt,
-                    random_value=self._random_value,
-                )
-                host = (urlsplit(url).hostname or "").casefold().rstrip(".")
-                retry_at = self._host_gate.defer(
-                    host,
-                    delay_seconds=delay,
-                    clock=self._wall_clock,
-                )
-                self.retry_count += 1
-                self._logger.debug(
-                    "%s retry status=%s attempt=%s delay=%s",
-                    self._name,
-                    response.status_code,
-                    attempt + 1,
-                    delay,
-                )
-                self._close(response)
-                if delay > self.max_inline_wait:
-                    raise HostRequestCooldownDeferred(host, retry_at)
-                self._sleep_and_advance(delay)
-                self.rate_wait_seconds += delay
-                continue
-            if response.status_code in {403, 429}:
-                delay = self.retry_delay(
-                    response,
-                    attempt,
-                    random_value=self._random_value,
-                )
-                retry_at = self._host_gate.defer(
-                    (urlsplit(url).hostname or "").casefold().rstrip("."),
-                    delay_seconds=delay,
-                    clock=self._wall_clock,
-                )
-                setattr(response, "_thematic_atlases_retry_at", retry_at)
-            if raise_for_status:
-                response.raise_for_status()
-            self._enforce_response_limit(response)
-            return response
+            try:
+                if response.status_code in self.retry_statuses and attempt < retry_limit:
+                    delay = self.retry_delay(
+                        response,
+                        attempt,
+                        random_value=self._random_value,
+                    )
+                    host = (urlsplit(url).hostname or "").casefold().rstrip(".")
+                    retry_at = self._host_gate.defer(
+                        host,
+                        delay_seconds=delay,
+                        clock=self._wall_clock,
+                    )
+                    self.retry_count += 1
+                    self._logger.debug(
+                        "%s retry status=%s attempt=%s delay=%s",
+                        self._name,
+                        response.status_code,
+                        attempt + 1,
+                        delay,
+                    )
+                    self._close(response)
+                    if delay > self.max_inline_wait:
+                        raise HostRequestCooldownDeferred(host, retry_at)
+                    self._sleep_and_advance(delay)
+                    self.rate_wait_seconds += delay
+                    continue
+                if response.status_code in {403, 429}:
+                    delay = self.retry_delay(
+                        response,
+                        attempt,
+                        random_value=self._random_value,
+                    )
+                    retry_at = self._host_gate.defer(
+                        (urlsplit(url).hostname or "").casefold().rstrip("."),
+                        delay_seconds=delay,
+                        clock=self._wall_clock,
+                    )
+                    setattr(response, "_thematic_atlases_retry_at", retry_at)
+                if raise_for_status:
+                    response.raise_for_status()
+                self._enforce_response_limit(response)
+                return response
+            except BaseException:
+                try:
+                    self._close(response)
+                except BaseException:
+                    pass  # Cleanup must not replace the original failure/cancellation.
+                raise
         raise RuntimeError("bounded HTTP retry loop terminated without a response")
 
     def wait(self, delay: int | float) -> None:
@@ -297,7 +304,14 @@ class RequestPolicy:
             response = request_get(**arguments)
             if response.status_code not in REDIRECT_STATUSES:
                 return response
-            location = response.headers.get("Location")
+            try:
+                location = response.headers.get("Location")
+            except BaseException:
+                try:
+                    self._close(response)
+                except BaseException:
+                    pass
+                raise
             self._close(response)
             if not location:
                 raise RequestSecurityError("redirect response omitted Location")
@@ -406,8 +420,11 @@ class RequestPolicy:
     @staticmethod
     def _close(response: Any) -> None:
         close = getattr(response, "close", None)
-        if callable(close):
-            close()
+        if callable(close) and not getattr(response, "_thematic_atlases_closed", False):
+            try:
+                close()
+            finally:
+                setattr(response, "_thematic_atlases_closed", True)
 
     @staticmethod
     def retry_delay(

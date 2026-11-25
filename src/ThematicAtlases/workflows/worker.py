@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager, ExitStack
+from ThematicAtlases.runtime.metadata_recovery import metadata_work_state, metadata_retry_scope, current_retry_scope, METADATA_ACTIONABLE
 import fcntl
 import hashlib
 from pathlib import Path
@@ -93,13 +94,14 @@ class TraceStageWorker:
                 )
             else:
                 publications = self.eligible_publications(directory)
-                result = self._run_stage(
-                    stage=stage,
-                    publications=publications,
-                    directory=directory,
-                    store=store,
-                    item_limit=item_limit,
-                )
+                with metadata_retry_scope(store):
+                    result = self._run_stage(
+                        stage=stage,
+                        publications=publications,
+                        directory=directory,
+                        store=store,
+                        item_limit=item_limit,
+                    )
             trace.write(f"incremental_{stage}_progress.json", result)
             trace.run_store.record_event(
                 directory.name,
@@ -251,6 +253,7 @@ class TraceStageWorker:
         accessions = []
         reused = 0
         cooldown_deferred = 0
+        terminal_failures = 0
         for accession in scanned_accessions:
             if self._cancelled():
                 break
@@ -258,14 +261,12 @@ class TraceStageWorker:
                 self._metadata_stage(accession),
                 self._metadata_key(accession),
             )
-            if (
-                checkpoint
-                and checkpoint["status"] == "retryable_error"
-                and not self._checkpoint_actionable(checkpoint)
-            ):
+            state = self._metadata_accession_state(collector, accession, store)
+            if state == 'cooldown':
                 cooldown_deferred += 1
-                continue
-            if self._metadata_accession_actionable(collector, accession, store):
+            elif state == 'terminal_error':
+                terminal_failures += 1
+            elif state in METADATA_ACTIONABLE:
                 accessions.append(accession)
             else:
                 reused += 1
@@ -317,38 +318,34 @@ class TraceStageWorker:
             actionable=actionable,
             interrupted=interrupted,
             cooldown_deferred=cooldown_deferred,
+            terminal_failures=terminal_failures,
+            reused=reused,
             **metrics,
         )
 
     def _metadata_accession_actionable(self, collector, accession, store) -> bool:
-        saved = store.get(self._metadata_stage(accession), self._metadata_key(accession))
-        if saved and saved.get("error_type") == "ManualRetry":
-            return self._checkpoint_actionable(saved)
-        available = getattr(collector, "available_accession_metadata", None)
+        return self._metadata_accession_state(collector, accession, store) in METADATA_ACTIONABLE
+
+    def _metadata_accession_state(self, collector, accession, store):
+        key = self._metadata_key(accession)
+        saved = store.get(self._metadata_stage(accession), key)
+        available = getattr(collector, 'available_accession_metadata', None)
+        compatible = True
         if callable(available):
             try:
-                records = available(
-                    jsons=[accession],
-                    metadata_repositories=self._manifest_repositories(
-                        store.path.parent
-                    ),
-                    checkpoint_store=store,
-                )
+                records = available(jsons=[accession], metadata_repositories=self._manifest_repositories(store.path.parent), checkpoint_store=store)
+            except SourceEvidenceCompatibilityError:
+                raise
             except Exception:
-                return True
-            statuses = {
-                str(record.get("metadata_status") or "missing").casefold()
-                for record in records
-            }
-            return not bool(statuses and statuses <= REVIEWABLE_METADATA_STATUSES)
-        checkpoint = store.get(
-            self._metadata_stage(accession),
-            self._metadata_key(accession),
-        )
-        return not bool(
-            checkpoint
-            and checkpoint["status"] in TERMINAL_CHECKPOINT_STATUSES
-        )
+                return 'pending'
+            statuses = {str(record.get('metadata_status') or 'missing').casefold() for record in records}
+            # The collector projects only compatible conversions. A pending
+            # projection therefore also exposes changed conversion identities.
+            compatible = not bool(statuses & {'pending', 'missing'})
+            if saved is None and statuses and statuses <= REVIEWABLE_METADATA_STATUSES:
+                return 'reused'
+        return metadata_work_state(saved, compatible=compatible, key=key,
+                                   scope=current_retry_scope(store), allow_provider_recovery=True)
 
     def _prioritized_metadata_frontier(self, accessions, store):
         prioritized = []
@@ -713,7 +710,7 @@ class TraceStageWorker:
         prerequisite_deferred=0, cooldown_deferred=0,
         provider_attempts=0, retry_count=0, rate_wait_seconds=0.0,
         interrupted=False, claimed=None, reused=None,
-        remaining_actionable=None,
+        remaining_actionable=None, terminal_failures=0,
     ) -> dict:
         scanned = selected_count if scanned is None else int(scanned)
         actionable = selected_count if actionable is None else int(actionable)
@@ -739,6 +736,7 @@ class TraceStageWorker:
                 if reused is None
                 else int(reused)
             ),
+            "terminal_failures": int(terminal_failures),
             "prerequisite_deferred": int(prerequisite_deferred),
             "cooldown_deferred": int(cooldown_deferred),
             "remaining_actionable": (

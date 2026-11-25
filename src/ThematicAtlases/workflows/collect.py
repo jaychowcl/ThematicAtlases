@@ -383,34 +383,17 @@ class CollectDatasetsWorkflow:
         if _resolution is not None:
             _resolution["queries"] = list(query or ())
         if checkpoint_store is not None:
-            fingerprint_configuration = {
-                "query": query,
-                "query_file": file,
-                "theme": theme,
-                "review_filter": review_filter,
-                "metadata_repositories": metadata_repositories,
-                "max_publications": max_publications,
-                "collect_metadata": collect_metadata,
-                "pubmed_gds_discovery_contract": (
-                    PUBMED_GDS_DISCOVERY_CONTRACT_VERSION
-                ),
-            }
-            if prune_accessions:
-                fingerprint_configuration["prune_accessions"] = True
-            if max_publications_per_query is not None:
-                fingerprint_configuration["max_publications_per_query"] = (
-                    max_publications_per_query
-                )
-            # Preserve compatibility with traces created before review strategies
-            # existed while still separating explicitly selected legacy runs.
-            if review_strategy != "direct":
-                fingerprint_configuration["review_strategy"] = review_strategy
-            if review_before_metadata:
-                fingerprint_configuration["review_before_metadata"] = True
-            if scrape_fulltext_accessions:
-                fingerprint_configuration["scrape_fulltext_accessions"] = True
-            if not _thematic_review:
-                fingerprint_configuration["thematic_review"] = False
+            from ThematicAtlases.runtime.configuration import workflow_configuration
+            fingerprint_configuration = workflow_configuration({
+                "query": query, "query_file": file, "theme": theme,
+                "review_filter": review_filter, "review_strategy": review_strategy,
+                "max_review_criteria": max_review_criteria, "prune_accessions": prune_accessions,
+                "metadata_repositories": metadata_repositories, "max_publications": max_publications,
+                "max_publications_per_query": max_publications_per_query, "collect_metadata": collect_metadata,
+                "review_before_metadata": review_before_metadata, "scrape_fulltext_accessions": scrape_fulltext_accessions,
+                "thematic_review": _thematic_review,
+                "pubmed_gds_discovery_contract": PUBMED_GDS_DISCOVERY_CONTRACT_VERSION,
+            })
             checkpoint_store.validate_fingerprint(fingerprint_configuration)
         logger.info("Atlas collect_datasets progress stage=collect-accessions")
         accessions = context._collect_jsons(

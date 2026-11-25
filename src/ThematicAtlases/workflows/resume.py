@@ -25,6 +25,15 @@ class ResumeAtlasWorkflow:
             review_decisions = decision.to_mapping()
         trace = DevTraceWriter.existing(directory)
         store = trace.checkpoint_store
+        fingerprint = store.get_meta('run_fingerprint') or {}
+        saved = fingerprint.get('configuration', {})
+        # Recover a query amendment interrupted between its atomic SQLite
+        # transaction and the manifest publication.
+        query_fields = ('query', 'query_file', 'max_publications', 'max_publications_per_query')
+        if store.get_meta('run_configuration_amendments') and any(key in saved and saved[key] != manifest.get(key) for key in query_fields):
+            manifest.update({key: saved[key] for key in query_fields if key in saved})
+            store.set_meta('pipeline_position', {'discovery_complete': False, 'published': False, 'state': 'pending'})
+            trace.write('00_run_manifest.json', manifest)
         store.request_retries(stages=retry_stages or (), items=retry_items,
                               degraded_stages=retry_degraded_stages or ())
         provider_retries = [i['key'] for i in store.items('metadata_conversion') if retryable_provider_issues(i)]

@@ -303,3 +303,50 @@ def _harmonized_values(item: dict, fields: set[str] | None = None) -> set[str]:
 
 def _normalized(value) -> str:
     return " ".join(str(value or "").lower().replace("_", " ").replace("-", " ").split())
+
+
+def native_quality_summary(document):
+    """Report retention, review evidence and mapping coverage as separate axes."""
+    publications = {p.publication_id: p for p in document.publications}
+    counts = dict(retained_candidates=len(document.datasets), validated_relevant=0,
+                  uncertain=0, failed_review=0, unreviewed=0, not_relevant=0)
+    targets = matched = unresolved = 0
+    groups = set()
+    for dataset in document.datasets:
+        reviews = [publications[key].review for key in dataset.publication_ids]
+        if any(r and r.status and r.status.execution.value in {'failed', 'degraded'} for r in reviews):
+            category = 'failed_review'
+        elif not reviews or any(r is None or r.judgement is None for r in reviews):
+            category = 'unreviewed'
+        elif any(r.status is None or r.status.validation.value != 'valid'
+                 or r.status.completeness.value != 'complete'
+                 or r.judgement.value == 'unsure' or (r.policy and r.policy.review_required)
+                 for r in reviews):
+            category = 'uncertain'
+        else:
+            decisions = [[a.get('decision') for a in r.accession_assessments
+                          if a.get('accession') == dataset.dataset_id] for r in reviews]
+            if all(values and set(values) == {'qualifies'} for values in decisions):
+                category = 'validated_relevant'
+            elif all(values and set(values) == {'exclude'} for values in decisions):
+                category = 'not_relevant'
+            else:
+                category = 'uncertain'
+        counts[category] += 1
+        if dataset.harmonization:
+            for target in dataset.harmonization.targets:
+                targets += 1
+                matched += target.match is not None
+                groups.add((dataset.dataset_id, target.provenance.get('target_id') or target.path))
+        unresolved += sum(d.code == 'harmonization_projection_unresolved' for d in dataset.diagnostics)
+    return {
+        'dataset_review_counts': counts,
+        'dataset_review_basis': 'Successful valid accession-specific qualifies decisions across linked reviews; publication relevance alone is insufficient. Uncertain, absent, conflicting or failed decisions prevent acceptance. This is not independently measured scientific accuracy.',
+        'completed_dataset_count_basis': 'Legacy processing phase count; consult operation statuses and coverage for output quality.',
+        'harmonization_coverage': {'projected_target_occurrences': targets, 'matched_occurrences': matched,
+            'target_groups': len(groups), 'unresolved_occurrences': unresolved,
+            'match_fraction_of_projected': matched / targets if targets else None,
+            'accuracy': None, 'accuracy_basis': 'Requires independently reviewed reference matches.'},
+        'scientific_profile': _scientific_profile([{'datalink_id': d.dataset_id, 'accession_metadata': d.metadata}
+                                                  for d in document.datasets]),
+    }

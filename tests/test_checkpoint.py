@@ -495,3 +495,24 @@ def test_checkpoint_store_refuses_missing_selected_archive_item(tmp_path) -> Non
     assert [item["key"] for item in store.items("thematic_review")] == [
         "direct:1"
     ]
+
+
+@pytest.mark.parametrize('selection', ['item', 'rag_lookup', 'ols_lookup'])
+def test_degraded_harmonizations_are_reported_and_explicitly_retryable(tmp_path, selection):
+    from support.workflow_status import SUCCESS_STATUS
+    from meta_standards_converter.runtime_contracts import SafeErrorEnvelope
+    store = CheckpointStore(tmp_path/'run.sqlite3')
+    stage = 'ols_lookup' if selection == 'ols_lookup' else 'rag_lookup'
+    status = {**SUCCESS_STATUS, 'execution': 'degraded', 'publication': 'review_required',
+              'errors': [SafeErrorEnvelope(error_type='InvalidModelOutputError', provider='llm', stage=stage).to_dict()]}
+    payload = {'status': status, 'miniml_json': {'preserved': True}}
+    store.put('harmonization', 'GSE185948', 0, 'available', payload=payload)
+    store.put('harmonization', 'healthy-unmatched', 1, 'available', payload={'status': {**SUCCESS_STATUS, 'publication': 'review_required'}})
+    report = store.retry_report()
+    assert report['manual_retry_count'] == 1
+    assert store.request_retries(**({'items': {'harmonization': ['GSE185948']}} if selection == 'item' else {'degraded_stages': [selection]})) == 1
+    saved = store.get('harmonization', 'GSE185948')
+    assert saved['status'] == 'retryable_error'
+    assert saved['payload'] == payload
+    assert store.history('harmonization', 'GSE185948')[0]['payload'] == payload
+    assert store.get('harmonization', 'healthy-unmatched')['status'] == 'available'

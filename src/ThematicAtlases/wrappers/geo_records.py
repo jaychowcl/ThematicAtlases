@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from ThematicAtlases.wrappers.metadata_records import merge_metadata_evidence
 
 
 logger = logging.getLogger("ThematicAtlases.wrappers.geo")
@@ -108,7 +109,15 @@ class GEORecordPolicy:
                 records.append({**record, "publications": [], "original_datalinks": []})
             else:
                 duplicate_rows += 1
-            target_record = records[record_index[gse_accession]]
+            target_record = merge_metadata_evidence(records[record_index[gse_accession]], record)
+            records[record_index[gse_accession]] = target_record
+            for key in ("discovery_sources", "discovery_evidence", "verified_accession_aliases"):
+                values = list(target_record.get(key) or [])
+                for value in record.get(key) or []:
+                    if value not in values:
+                        values.append(value)
+                if values:
+                    target_record[key] = values
             for original_datalink in record.get("original_datalinks", []):
                 key = self.original_datalink_key(original_datalink)
                 if key not in original_datalink_keys[gse_accession]:
@@ -121,18 +130,6 @@ class GEORecordPolicy:
                     publication_keys[gse_accession].add(key)
                     target_record["publications"].append(publication)
                     publication_links += 1
-            if (
-                target_record.get("metadata_status") != "available"
-                and record.get("metadata_status") == "available"
-            ):
-                target_record["metadata_repository"] = record.get(
-                    "metadata_repository", ""
-                )
-                target_record["metadata_source"] = record.get("metadata_source", "")
-                target_record["metadata_status"] = record.get("metadata_status", "")
-                target_record["accession_metadata"] = record.get("accession_metadata")
-                if "source_datalink_id" in record:
-                    target_record["source_datalink_id"] = record["source_datalink_id"]
         logger.info(
             "GEO GSE dedupe stats input_rows=%s output_rows=%s "
             "duplicate_rows_collapsed=%s publication_links=%s "

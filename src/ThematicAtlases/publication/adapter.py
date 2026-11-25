@@ -95,6 +95,18 @@ class AtlasDocumentAdapter:
             or next((item for item in queries if item), "")
             or title
         ).strip()
+        if run_status is RunStatus.COMPLETE:
+            required_review = config.get('thematic_review', bool(theme)) and bool(theme)
+            missing_review = required_review and (any(not d.publication_ids for d in datasets) or any(
+                p.review is None or p.review.judgement is None or (p.review.status is not None and (
+                    p.review.status.execution is not ExecutionStatus.SUCCEEDED
+                    or p.review.status.completeness is not CompletenessStatus.COMPLETE))
+                for p in publications))
+            partial_projection = any(d.harmonization and (
+                d.harmonization.status.execution in {ExecutionStatus.DEGRADED, ExecutionStatus.FAILED}
+                or d.harmonization.status.completeness is CompletenessStatus.PARTIAL) for d in datasets)
+            if missing_review or partial_projection:
+                run_status = RunStatus.PARTIAL
         document = AtlasDocument(
             atlas=AtlasIdentity(
                 atlas_id=atlas_id,
@@ -551,6 +563,40 @@ class AtlasDocumentAdapter:
         if operation_status is None:
             return None
         details = details if isinstance(details, Mapping) else {}
+        source_provenance = details.get('source_provenance') or {}
+        document = metadata.get('packages') if metadata and 'packages' in metadata else metadata
+        proof_error = None
+        if not source_provenance and details.get('source_metadata') is not None and details.get('harmonization_patch'):
+            from meta_standards_converter.miniml import apply_miniml_harmonization_patch_with_provenance
+            try:
+                replay = apply_miniml_harmonization_patch_with_provenance(details['source_metadata'], details['harmonization_patch'])
+                if replay.document != document:
+                    raise ValueError('frozen patch replay differs from exported metadata')
+                source_provenance = replay.provenance()
+            except (ValueError, TypeError, KeyError) as error:
+                proof_error = str(error)
+        if source_provenance:
+            from meta_standards_converter.miniml import miniml_source_fingerprint
+            try:
+                if miniml_source_fingerprint(document) != source_provenance['result_sha256']:
+                    raise ValueError('pointer provenance result fingerprint differs')
+            except (ValueError, TypeError, KeyError) as error:
+                proof_error = str(error)
+
+        def annotated(value):
+            if isinstance(value, Mapping):
+                return any(str(k).startswith('hz_') or k == 'msc_harmonization' or annotated(v) for k, v in value.items()) or str(value.get('name', value.get('tag', ''))).startswith('hz_')
+            return isinstance(value, (list, tuple)) and any(annotated(v) for v in value)
+
+        # Old unmodified documents have identity positions. Annotated legacy
+        # documents require frozen-input replay; label equality is not proof.
+        needs_proof = not source_provenance and annotated(document)
+        identity_fingerprint = None
+        if not source_provenance and not needs_proof and document is not None:
+            import hashlib
+            import json
+            identity_fingerprint = hashlib.sha256(json.dumps(document, sort_keys=True,
+                separators=(',', ':'), ensure_ascii=False).encode()).hexdigest()
         targets = []
         unresolved = 0
         for raw in details.get("harmonization_targets", []) or []:
@@ -565,6 +611,11 @@ class AtlasDocumentAdapter:
                                occurrence.get('json_path') or occurrence.get('pre_hz_field_path') or '')
                     if not path.startswith('/'):
                         raise ValueError('missing source pointer')
+                    original_pointer = path
+                    if proof_error or needs_proof:
+                        raise ValueError(proof_error or 'source pointer provenance unavailable')
+                    if source_provenance:
+                        path = source_provenance['source_pointer_map'][original_pointer]
                     if metadata is not None:
                         if 'packages' in metadata and path.split('/')[1].isdigit():
                             path = '/packages' + path
@@ -572,17 +623,25 @@ class AtlasDocumentAdapter:
                         if isinstance(source, (Mapping, list, tuple)) or source is None or not str(source).strip():
                             raise ValueError('source pointer is not a scalar value')
                         raw_value = str(source)
+                        if source_provenance:
+                            original_value = source_provenance['source_values'][original_pointer]
+                            if type(original_value) is not type(source) or original_value != source:
+                                raise ValueError('mapped pointer differs from original source value')
+                            raw_value = str(original_value)
                         if raw.get('raw_value') is not None and str(raw['raw_value']) != raw_value:
                             raise ValueError('declared raw value contradicts source pointer')
                     else:
-                        raw_value = raw.get('raw_value', raw.get('pre_hz_label'))
-                        if raw_value is None or not str(raw_value).strip():
-                            raise ValueError('raw value and source metadata unavailable')
-                        raw_value = str(raw_value)
+                        raise ValueError('source metadata unavailable; target association cannot be proved')
                     provenance = {k: deepcopy(raw[k]) for k in
                         ('source', 'target_derivation', 'derivation_type', 'derivation', 'review_state',
                          'fallback_reason', 'pre_hz_field', 'pre_hz_label') if k in raw}
                     provenance.update(target_id=raw.get('id'), occurrence=deepcopy(dict(occurrence)))
+                    provenance['original_pointer'] = original_pointer
+                    if source_provenance:
+                        provenance['source_sha256'] = source_provenance['source_sha256']
+                    elif identity_fingerprint:
+                        provenance['source_sha256'] = identity_fingerprint
+                        provenance['source_fingerprint_basis'] = 'unannotated_source_json'
                     targets.append(HarmonizationTarget(raw_value, path,
                         self._ontology_match(raw.get('match') or raw), provenance))
                 except (KeyError, IndexError, TypeError, ValueError) as error:

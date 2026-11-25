@@ -55,8 +55,8 @@ def fork_metadata_trace(
         )
     _validate_run_id(new_run_id)
 
-    root = Path(dev_out_dir)
-    source = root / run_id
+    source = Path(run_id) if Path(run_id).is_absolute() else Path(dev_out_dir) / run_id
+    root = source.resolve().parent
     destination = root / new_run_id
     if destination.exists():
         raise FileExistsError(f"fork destination already exists: {destination}")
@@ -108,12 +108,12 @@ def fork_metadata_trace(
             new_run_id=new_run_id,
             manifest=forked_manifest,
         )
+        _write_json(temporary / "00_run_manifest.json", forked_manifest)
         _amend_fingerprint(
             temporary / "atlas_run.sqlite3",
             new_run_id=new_run_id,
             overrides=overrides,
         )
-        _write_json(temporary / "00_run_manifest.json", forked_manifest)
         os.replace(temporary, destination)
     except Exception:
         shutil.rmtree(temporary, ignore_errors=True)
@@ -190,7 +190,9 @@ def _amend_fingerprint(path: Path, *, new_run_id: str, overrides: dict) -> None:
     current = store.get_meta("run_fingerprint")
     if current is None:
         raise ValueError("source trace does not contain a run fingerprint")
-    configuration = dict(current["configuration"])
+    from ThematicAtlases.runtime.configuration import workflow_configuration
+    manifest = json.loads((path.parent / "00_run_manifest.json").read_text()) if (path.parent / "00_run_manifest.json").is_file() else {}
+    configuration = workflow_configuration(current["configuration"], manifest=manifest)
     for key in (
         "theme",
         "review_filter",

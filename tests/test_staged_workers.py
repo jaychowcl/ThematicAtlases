@@ -166,7 +166,7 @@ def test_collector_keeps_downstream_pause_targets_out_of_epmc(stage):
 
 
 @pytest.mark.parametrize("stage", ["publication-text", "fulltext-accessions"])
-def test_text_pause_targets_require_text_scraping(stage):
+def test_text_pause_targets_require_text_scraping(stage, tmp_path):
     with pytest.raises(ValueError, match="scrape_fulltext_accessions"):
         Atlas(metadata={"atlas_id": "fibrosis"}).create_atlas(
             theme="fibrosis",
@@ -174,7 +174,7 @@ def test_text_pause_targets_require_text_scraping(stage):
             generate_queries=False,
             scrape_fulltext_accessions=False,
             dev_trace=True,
-            dev_out_dir="unused",
+            dev_out_dir=str(tmp_path),
             stop_after=stage,
         )
 
@@ -1087,3 +1087,55 @@ def test_resume_earlier_target_reuses_a_final_snapshot_as_noop(tmp_path):
     assert trace.checkpoint_store.get_meta("pipeline_position")["stage"] == (
         "harmonization"
     )
+
+
+def test_real_metadata_worker_skips_compatible_terminal_failure_before_limit(tmp_path, monkeypatch):
+    from ThematicAtlases.integrations.geo import GEOWrapper
+    from support.metadata_conversion import Converter, outcome
+    trace = _worker_trace(tmp_path)
+    records = [{'datalink_id': 'GSE1'}, {'datalink_id': 'GSE2'}]
+    converter = Converter(ValueError('terminal'), outcome('GSE2'), outcome('GSE1'))
+    handler = GEOWrapper(converter=converter)
+    collector = AtlasCollector(metadata_handlers={'geo': lambda: handler})
+    collector.collect_accession_metadata(jsons=records[:1], metadata_repositories=['geo'], checkpoint_store=trace.checkpoint_store)
+    worker = TraceStageWorker(collector_factory=lambda: collector)
+    monkeypatch.setattr(worker, '_merged_accessions', lambda *args: records)
+    summary = worker.resume(trace.directory, stage='metadata', item_limit=1)
+    assert [call[0] for call in converter.calls] == ['GSE1', 'GSE2']
+    assert summary['selected_count'] == 1
+    assert summary['terminal_failures'] == 1
+    trace.checkpoint_store.request_retries(items={'metadata_conversion': ['geo:GSE1']})
+    worker.resume(trace.directory, stage='metadata', item_limit=1)
+    assert [call[0] for call in converter.calls] == ['GSE1', 'GSE2', 'GSE1']
+
+
+@pytest.mark.parametrize('scenario', ['changed_identity', 'partial_recovery', 'cooldown'])
+def test_real_metadata_worker_recovery_eligibility_precedes_limit(tmp_path, monkeypatch, scenario):
+    import time
+    from ThematicAtlases.integrations.geo import GEOWrapper
+    from support.metadata_conversion import Converter, outcome
+    from meta_standards_converter.converters.unified.contracts import Diagnostic
+    from meta_standards_converter.provider_issues import ProviderIssue
+    from meta_standards_converter.runtime_contracts import SafeErrorEnvelope, RetryCategory
+    trace = _worker_trace(tmp_path)
+    records = [{'datalink_id': 'GSE1'}, {'datalink_id': 'GSE2'}]
+    first = outcome('GSE1', partial=True)
+    first.items[0].diagnostics.append(Diagnostic('source_partial', 'provider failed', provider_issue=ProviderIssue(
+        'provider_response_invalid', 'study_resolution', SafeErrorEnvelope('JSONDecodeError', provider='ena',
+        retry_category=RetryCategory.RETRYABLE), time.time()+300 if scenario == 'cooldown' else None)))
+    if scenario == 'changed_identity': first = ValueError('terminal')
+    expected = 'GSE2' if scenario == 'cooldown' else 'GSE1'
+    converter = Converter(first, outcome(expected))
+    handler = GEOWrapper(converter=converter)
+    collector = AtlasCollector(metadata_handlers={'geo': lambda: handler})
+    collector.collect_accession_metadata(jsons=records[:1], metadata_repositories=['geo'], checkpoint_store=trace.checkpoint_store)
+    if scenario == 'changed_identity':
+        saved = trace.checkpoint_store.get('metadata_conversion', 'geo:GSE1')
+        saved['payload']['input_hash'] = 'different-conversion-input'
+        trace.checkpoint_store.put('metadata_conversion', 'geo:GSE1', 0, saved['status'], payload=saved['payload'])
+    worker = TraceStageWorker(collector_factory=lambda: collector)
+    monkeypatch.setattr(worker, '_merged_accessions', lambda *args: records)
+    result = worker.resume(trace.directory, stage='metadata', item_limit=1)
+    assert [call[0] for call in converter.calls] == ['GSE1', expected]
+    assert result['selected_count'] == 1
+    assert result['cooldown_deferred'] == (1 if scenario == 'cooldown' else 0)

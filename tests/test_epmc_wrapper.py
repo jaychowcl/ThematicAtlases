@@ -2024,3 +2024,16 @@ def test_deduplicate_accessions_logs_stats(caplog) -> None:
     assert "output_accessions=1" in caplog.text
     assert "duplicate_rows_collapsed=1" in caplog.text
     assert "skipped_rows=1" in caplog.text
+
+
+@pytest.mark.parametrize('namespace', ['', ' xmlns="urn:jats"'])
+def test_jats_traversal_includes_outside_sections_without_duplication(namespace):
+    xml = f'''<article{namespace} xmlns:xlink="http://www.w3.org/1999/xlink"><front><article-title>Title</article-title></front>
+    <body><p>Direct GSE100.</p><sec><title>Results</title><p>Outer evidence.</p>
+    <sec><title>Data</title><p>Nested evidence <ext-link xlink:href="https://example.test/GSE200">GSE200</ext-link>.</p></sec><p>After nested.</p></sec></body>
+    <back><ack><p>Acknowledgement evidence.</p></ack><notes><p>Data availability GSE300.</p></notes></back></article>'''
+    text, links = EuropePMCWrapper()._text_and_links_from_xml(xml)
+    for phrase in ['Direct GSE100.', 'Outer evidence.', 'Nested evidence', 'After nested.', 'Acknowledgement evidence.', 'Data availability GSE300.']:
+        assert text.count(phrase) == 1
+    assert text.index('Outer evidence') < text.index('Nested evidence') < text.index('After nested')
+    assert links == ['https://example.test/GSE200']

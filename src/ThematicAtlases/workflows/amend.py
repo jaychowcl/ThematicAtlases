@@ -68,7 +68,8 @@ class AmendQueriesWorkflow:
         ):
             archive = manifest.get("query_archive")
             return run_dir / archive if archive else run_dir
-        replacement_configuration = dict(current_configuration)
+        from ThematicAtlases.runtime.configuration import workflow_configuration
+        replacement_configuration = workflow_configuration(current_configuration, manifest=manifest)
         replacement_configuration.update(
             {
                 "query": list(queries),
@@ -123,6 +124,9 @@ class AmendQueriesWorkflow:
             "query_amendment_id": amendment_id,
             "query_archive": str(archive_writer.directory.relative_to(run_dir)),
         }
+        # Invalidate before publishing the new manifest. If interrupted, the
+        # authoritative fingerprint carries the amendment for resume recovery.
+        store.set_meta("pipeline_position", {"discovery_complete": False, "published": False, "state": "pending"})
         trace.write("00_run_manifest.json", amended_manifest)
         logger.info(
             "Atlas query amendment run_id=%s amendment_id=%s queries=%s limits=%s",

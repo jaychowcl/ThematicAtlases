@@ -56,6 +56,13 @@ class DiscoveryStage:
                 f"stop_after={stop_after!r} requires "
                 "scrape_fulltext_accessions=True"
             )
+        from ThematicAtlases.runtime.configuration import discovery_configuration
+        configuration = discovery_configuration(queries, max_publications, max_publications_per_query,
+                                                scrape_fulltext_accessions=scrape_fulltext_accessions)
+        if checkpoint_store is not None:
+            if checkpoint_store.get_meta('active_discovery_configuration') != configuration:
+                checkpoint_store.set_meta('pipeline_position', {'discovery_complete': False, 'published': False})
+            checkpoint_store.set_meta('active_discovery_configuration', configuration)
         if checkpoint_store is not None and stop_after is None and checkpoint_store.get_meta("pipeline_position", {}).get("discovery_complete") and not checkpoint_store.has_actionable_boundary("discovery"):
             from ThematicAtlases.runtime.views import CheckpointViews
             return CheckpointViews(checkpoint_store).discovery(wrapper=stage_owner)
