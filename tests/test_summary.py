@@ -129,7 +129,7 @@ def test_native_summary_separates_retention_review_and_match_coverage():
     records = [{'datalink_id': f'GSE{i}', 'metadata_repository': 'geo', 'publications': [{'pmid': str(i), 'publication_text_ref': str(i)}]} for i in range(1, 5)]
     reviews = {'1': {'agentic_curator': {'review_status': 'completed', 'judgement': 'relevant', 'confidence': 'high',
                  'criteria': [{'id': 'cohort', 'description': 'Pulmonary fibrosis cohort'}],
-                 'evidence_contract_version': 3,
+                 'evidence_contract_version': 4,
                  'accession_assessments': [{'accession': 'GSE1', 'decision': 'qualifies', 'confidence': 'high',
                      'criteria': [{'criterion_id': 'cohort', 'status': 'meets', 'evidence':
                         {'source_id': 'GSE1', 'source_kind': 'metadata', 'quote': 'fibrosis'}}], 'exclusion_basis': 'none', 'reason': 'Reviewed relevant dataset.'}]}},
