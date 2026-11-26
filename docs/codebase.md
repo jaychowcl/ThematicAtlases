@@ -121,6 +121,33 @@ Intermediate snapshots default off; `Atlas(..., debug_snapshots=True)` or CLI
 `--debug-snapshots` opts in. A worker resolves exactly `<dev_out_dir>/<run_id>`;
 passing a root named `runs` is equally valid.
 
+<a id="pre-filter-review-snapshots"></a>
+
+### Pre-filter review snapshots
+
+The base filterer captures accession records while it builds the normal publication
+review contexts. The review roster stores ordered, compressed accession records and
+ordered publication references in the run database. Source text stays in its
+publication-text checkpoint. The review stage binds the expected input hash to each
+reference before reviewing papers. New model decisions and compatible supplied
+decisions both commit with a source reference and disposition. An explicitly supplied
+per-paper progress callback still runs after each decision commits.
+
+After the review loop, TA marks the pass finished and, when debug snapshots are
+enabled, atomically publishes `resume_review_progress.json` before filtering.
+An interrupted final write leaves the previous artifact intact. The current pass
+can be exported directly, including excluded, uncertain and failed papers.
+
+`export-review-snapshot` reads the candidate records in order and looks up each
+decision and its verified source evidence by key in one SQLite read transaction.
+The file contains `accessions` and `publication_texts`. The CLI prints
+`state`, `expected_papers` and `recorded_papers`. Before entry the state is
+`not_started` and the expected count is null. During review, `partial` includes
+only decisions matching the current inputs. `finished` includes all attempted
+papers, including provider failures. Retryable failures remain eligible on resume.
+Choose an output outside the managed trace and atlas artifacts. Older traces
+without a current review roster format receive a diagnostic.
+
 ### Commands and tests
 
 ```bash
@@ -719,7 +746,7 @@ and never raises the conservative request rate.
 
 [`ThematicAtlases.cli_atlas.main(argv=None) -> int`](../src/ThematicAtlases/cli_atlas.py)
 parses `collect-datasets`, `create-atlas`, `harmonize-datasets`, `resume`,
-`fork-run`, and `worker-snapshot`. Ordinary workflow success returns `0` and
+`fork-run`, `export-review-snapshot`, and `worker-snapshot`. Ordinary workflow success returns `0` and
 parser errors terminate with argparse status `2`. A worker returns `0` for
 complete/no work, `2` for busy/yielded/interrupted/deferred work, and `1` for a
 safe outer failure. Complete flags are in the
@@ -2550,6 +2577,7 @@ Commands:
 - `collect-datasets [--verbose] [--log-file LOG_FILE] [--resource-profile standard|large] [--resource-override FIELD=VALUE] [--query QUERY] [--file FILE] [--query-generator] [--max-generated-queries N] [--out OUT] [--metadata-repository REPO] [--max-publications N] [--skip-metadata] [--review-before-metadata] [--scrape-fulltext-accessions|--no-scrape-fulltext-accessions] [--theme THEME] [--theme-file FILE] [--review-filter MODE] [--review-strategy direct]`
 - `harmonize-datasets [--verbose] [--log-file LOG_FILE] [--resource-profile standard|large] [--resource-override FIELD=VALUE] --file INPUT --out OUTPUT [--harmonization-details-out PATH]`
 - `resume [--verbose] [--log-file LOG_FILE] [--resource-profile standard|large] [--resource-override FIELD=VALUE] [--dev-out-dir DIR] [--run-id ID] [--out OUT] [--stop-after query-results|datalinks|publication-text|fulltext-accessions|accession-graph|metadata|review|harmonization] [--retry-stage STAGE] [--retry-item STAGE:KEY] [--retry-degraded-stage STAGE]`
+- `export-review-snapshot --dev-out-dir DIR --run-id ID --out FILE`
 - `worker-snapshot [--verbose] [--log-file LOG_FILE] --dev-out-dir DIR --run-id ID --stage text|graph|metadata|review [--item-limit N]`
 
 Logging options may appear before or after the subcommand. Default logging level is `WARNING`; `-v` or `--verbose` enables INFO progress and stats logs, and `-vv` enables DEBUG request, retry, and routing logs. Without `--log-file`, logs go to stdout. With `--log-file`, logs are written to that UTF-8 file only. If logging options are supplied both before and after the subcommand, the subcommand-local value is used.

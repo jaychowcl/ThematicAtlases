@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import hashlib
 import os
@@ -9,7 +10,7 @@ from uuid import uuid4
 
 from ThematicAtlases.checkpoint import CheckpointStore
 from ThematicAtlases.run_store import AtlasRunStore, IncompatibleRunStoreError
-from ThematicAtlases.runtime.contracts import WORKFLOW_CHECKPOINT_CONTRACT, validate_trace
+from ThematicAtlases.runtime.contracts import REVIEW_SNAPSHOT_FORMAT, WORKFLOW_CHECKPOINT_CONTRACT, validate_trace
 
 
 _PATH_COMPONENT_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
@@ -31,6 +32,20 @@ def _safe_path_component(value: str, name: str) -> str:
     return normalized
 
 
+@contextmanager
+def atomic_text_output(destination):
+    """Publish a complete file by same-directory rename; retain the prior file on failure."""
+    temporary = destination.with_name(f".{destination.name}.{os.getpid()}.{uuid4().hex}.tmp")
+    try:
+        with temporary.open("x", encoding="utf-8") as handle:
+            yield handle
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 class DevTraceWriter:
     def __init__(self, root: str, run_id: str, manifest: dict, write_manifest: bool = True):
         run_id = _safe_path_component(run_id, "run_id")
@@ -44,7 +59,7 @@ class DevTraceWriter:
         self._checkpoint_store = None
         self._run_store = None
         if write_manifest:
-            full_manifest = {**manifest, "run_id": run_id, "workflow_checkpoint_contract": WORKFLOW_CHECKPOINT_CONTRACT}
+            full_manifest = {**manifest, "review_snapshot_format": REVIEW_SNAPSHOT_FORMAT, "run_id": run_id, "workflow_checkpoint_contract": WORKFLOW_CHECKPOINT_CONTRACT}
             self.write("00_run_manifest.json", full_manifest)
             self._run_store = AtlasRunStore(
                 self.directory / "atlas_run.sqlite3"
@@ -113,17 +128,8 @@ class DevTraceWriter:
                      "accession_count": len(value.get("accessions", [])),
                      "publication_count": len(value.get("publication_texts", {}))}
         destination = self.directory / name
-        temporary = destination.with_name(
-            f".{destination.name}.{os.getpid()}.{uuid4().hex}.tmp"
-        )
-        try:
-            with open(temporary, "w", encoding="utf-8") as handle:
-                json.dump(value, handle, indent=2)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, destination)
-        finally:
-            temporary.unlink(missing_ok=True)
+        with atomic_text_output(destination) as handle:
+            json.dump(value, handle, indent=2)
 
     def register_artifact(
         self,

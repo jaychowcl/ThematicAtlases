@@ -37,6 +37,7 @@ class AtlasFilterer:
         _review_progress_callback=None,
         _checkpoint_store=None,
         max_review_criteria: int = 12,
+        _review_snapshot=None,
     ) -> dict:
         self._publication_text_reviewer.validate_options(
             theme=theme,
@@ -69,6 +70,7 @@ class AtlasFilterer:
                 prune_accessions=prune_accessions,
                 reviewer=reviewer,
                 progress_callback=_review_progress_callback,
+                review_snapshot=_review_snapshot,
                 checkpoint_store=_checkpoint_store,
                 max_review_criteria=max_review_criteria,
             )
@@ -239,13 +241,18 @@ class AtlasFilterer:
         checkpoint_store=None,
         prune_accessions: bool = False,
         max_review_criteria: int = 12,
+        review_snapshot=None,
     ) -> tuple[list[dict], dict]:
         logger.info("Atlas filter_jsons progress stage=review-publication-texts")
+        owner = self._publication_text_reviewer
+        if review_snapshot is None:
+            contexts = owner.publication_review_contexts(accessions=accessions)
+        else:
+            with review_snapshot.roster(publication_texts, lambda ref: owner._review_checkpoint_key(review_strategy, ref)) as observe:
+                contexts = owner.publication_review_contexts(accessions=observe(accessions))
         review_options = dict(
             publication_texts=publication_texts,
-            contexts=self._publication_text_reviewer.publication_review_contexts(
-                accessions=accessions
-            ),
+            contexts=contexts,
             theme=theme,
             strategy=review_strategy,
             review_filter=review_filter,
@@ -255,9 +262,13 @@ class AtlasFilterer:
         )
         if checkpoint_store is not None:
             review_options["checkpoint_store"] = checkpoint_store
+        if review_snapshot is not None:
+            review_options["review_snapshot"] = review_snapshot
         publication_texts = self._publication_text_reviewer.review_publication_texts(
             **review_options
         )
+        if review_snapshot is not None:
+            review_snapshot.finish(accessions, publication_texts)
         logger.info("Atlas filter_jsons progress stage=filter-reviewed-publications")
         return self._publication_text_reviewer.filtered_result(
             accessions=accessions,

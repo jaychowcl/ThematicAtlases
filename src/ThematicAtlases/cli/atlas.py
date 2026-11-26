@@ -287,6 +287,11 @@ def _build_parser() -> argparse.ArgumentParser:
     fork.add_argument("--new-run-id", required=True)
     fork.add_argument("--config", required=True)
 
+    export = subparsers.add_parser("export-review-snapshot", help="Export pre-filter review evidence from SQLite.")
+    export.add_argument("--dev-out-dir", default=".dev")
+    export.add_argument("--run-id", required=True)
+    export.add_argument("--out", required=True)
+
     worker = subparsers.add_parser(
         "worker-snapshot",
         help="Advance one bounded concurrent stage frontier in an existing trace.",
@@ -387,6 +392,16 @@ def main(argv: list[str] | None = None, *, atlas_factory=None, worker_factory=No
     args = parser.parse_args(argv)
     verbosity, log_file = _resolved_logging_options(args)
     _configure_logging(verbosity=verbosity, log_file=log_file)
+
+    if args.command == "export-review-snapshot":
+        import sqlite3
+        from ThematicAtlases.runtime.review_snapshot import export_review_snapshot
+        try:
+            result = export_review_snapshot(args.dev_out_dir, args.run_id, args.out)
+        except (ValueError, OSError, sqlite3.Error) as error:
+            parser.exit(1, f"Review snapshot export failed: {error}\n")
+        print(json.dumps(result))
+        return 0
 
     if args.command == "worker-snapshot":
         trace_dir = Path(args.dev_out_dir) / args.run_id

@@ -432,17 +432,6 @@ class CollectDatasetsWorkflow:
             len(accessions),
         )
         logger.info("Atlas collect_datasets progress stage=map-publication-texts")
-        review_progress_callback = None
-        if _trace_writer is not None:
-            review_progress_callback = lambda texts: _trace_writer.write(
-                "resume_review_progress.json",
-                {
-                    "accessions": context._filterer.accessions_with_publication_text_refs(
-                        accessions, texts
-                    ),
-                    "publication_texts": texts,
-                },
-            )
         if checkpoint_store is not None:
             checkpoint_store.set_meta(
                 "pipeline_position",
@@ -464,7 +453,7 @@ class CollectDatasetsWorkflow:
             max_review_criteria=max_review_criteria,
             prune_accessions=prune_accessions,
             reviewer=reviewer,
-            _review_progress_callback=review_progress_callback,
+            _review_trace=_trace_writer,
             _checkpoint_store=checkpoint_store,
         )
         if checkpoint_store is not None:

@@ -309,6 +309,20 @@ thematic-atlas resume --dev-out-dir .dev --run-id RUN_ID [OPTIONS]
 | `--retry-degraded-stage STAGE` | Requeue harmonization items degraded at the named internal stage; repeat as needed. |
 | `--review-decisions-file PATH` | Apply review decisions for this run. A mismatched run ID or stale MINiML source fingerprint fails before publication. |
 
+To inspect pre-filter review decisions during a current run, export to a file outside
+the managed trace and atlas outputs. The command works with debug snapshots disabled.
+
+```bash
+thematic-atlas export-review-snapshot --dev-out-dir .dev --run-id RUN_ID --out reviews.json
+```
+
+The command prints the review state and the expected and recorded paper counts.
+The export includes the ordered candidate accessions and each committed review with
+its source text. Before review starts, the expected count is unknown. With debug
+snapshots enabled, TA writes `resume_review_progress.json` once at the end of each
+review pass, before excluding publications or pruning accessions.
+See the [checkpoint workflow](docs/codebase.md#pre-filter-review-snapshots).
+
 `worker-snapshot` advances one bounded actionable sidecar frontier and prints a
 JSON summary:
 

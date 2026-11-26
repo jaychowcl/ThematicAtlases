@@ -31,7 +31,7 @@ Use `--query <keyword>` when the id is unknown.
   anchor: workflow-checkpoints-v2
   recovery: Structured MSC provider_issue reasons, verified ENA fallback, terminal BioStudies access denial, valid partial output, automatic partial-study resume, cooldowns, latest-attempt selection and manual recovery.
   purpose: Current whole-conversion recovery, combined text/extraction, read-only SQLite reconstruction, partial retries, trace admission and worker roots.
-  keywords: Converter.convert, metadata_conversion, debug_snapshots, publication_text, text_ref, pipeline_position, partial metadata, migration required, forks, benchmarks, golden fixtures, stale review inputs, active queries, pagination caps, canonical fingerprints, activity lock, terminal worker eligibility, degraded retry
+  keywords: Converter.convert, metadata_conversion, debug_snapshots, pre-filter review snapshots, export-review-snapshot, publication_text, text_ref, pipeline_position, partial metadata, migration required, forks, benchmarks, golden fixtures, stale review inputs, active queries, pagination caps, canonical fingerprints, activity lock, terminal worker eligibility, degraded retry
 
 ## Canonical architecture routes
 
@@ -119,7 +119,7 @@ Use `--query <keyword>` when the id is unknown.
   title: [Installed thematic-atlas CLI](codebase.md#interface-thematic-atlas-cli)
   anchor: interface-thematic-atlas-cli
   purpose: Installed command registration, subcommands, theme-first creation defaults, eight staged pauses on create/resume, option forwarding, outputs, and failures.
-  keywords: thematic-atlas, collect-datasets, create-atlas, theme, query generation, thematic review, harmonize-datasets, resume, fork-run, worker-snapshot, stop-after, query-results, datalinks, accession-graph, metadata, review, harmonization, SIGINT, SIGTERM, exit 2, argparse
+  keywords: thematic-atlas, collect-datasets, create-atlas, theme, query generation, thematic review, harmonize-datasets, resume, fork-run, worker-snapshot, export-review-snapshot, stop-after, query-results, datalinks, accession-graph, metadata, review, harmonization, SIGINT, SIGTERM, exit 2, argparse
 
 - id: interface-python-atlas
   title: [Python Atlas interface](codebase.md#interface-python-atlas)

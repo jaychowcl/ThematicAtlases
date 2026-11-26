@@ -7,6 +7,7 @@ from .results import ReviewResult
 if TYPE_CHECKING:
     from ThematicAtlases.filterer.review import PublicationTextReviewer
 import inspect
+import json
 from ThematicAtlases.checkpoint import failure_category, is_retryable_error
 from ThematicAtlases.runtime_contracts import safe_error_json, safe_error_mapping
 import logging
@@ -77,14 +78,22 @@ class PublicationReviewStage:
             else None
         )
         payload = (checkpoint or {}).get("payload") or {}
-        if checkpoint and checkpoint["status"] in {
-            "available",
-            "terminal_error",
-        } and (
-            payload.get("input_hash") == input_hash
-        ):
-            if payload.get("text_ref") == text_ref and payload.get("review") is not None:
-                publication_text = {**publication_text, AGENTIC_CURATOR: payload["review"]}
+        saved_review = (
+            (checkpoint or {}).get("status") in {"available", "terminal_error"}
+            and payload.get("input_hash") == input_hash
+            and payload.get("text_ref") == text_ref
+            and isinstance(payload.get("review"), dict)
+        )
+        if saved_review:
+            publication_text = {**publication_text, AGENTIC_CURATOR: payload["review"]}
+
+        def review_payload(review):
+            return {
+                "text_ref": text_ref, "review": review, "input_hash": input_hash,
+                "identity_hash": identity_hash, "review_contract_version": REVIEW_CONTRACT_VERSION,
+                "strategy": strategy, "publication_ref": publication_ref,
+                "reviewer_identity": reviewer_identity,
+            }
 
         existing_review = publication_text.get(AGENTIC_CURATOR)
         coverage_context = stage_owner._metadata_context(context)
@@ -93,7 +102,24 @@ class PublicationReviewStage:
             and existing_review.get("theme") == theme
             and existing_review.get("strategy") == strategy
             and existing_review.get("review_input_hash") == input_hash
+            and not (
+                (checkpoint or {}).get("status") == "retryable_error"
+                and payload.get("input_hash") == input_hash and payload.get("text_ref") == text_ref
+            )
         ):
+            if checkpoint_store is not None and not saved_review:
+                status = "available" if existing_review.get("review_status") == "completed" else "terminal_error"
+                error = existing_review.get("error")
+                error_fields = {}
+                if status == "terminal_error" and isinstance(error, dict) and error.get("contract_version") == "1.0":
+                    from meta_standards_converter.runtime_contracts import SafeErrorEnvelope
+                    envelope = SafeErrorEnvelope.from_dict(error)
+                    retryable = envelope.retry_category.value == "retryable"
+                    status = "retryable_error" if retryable else "terminal_error"
+                    error_fields = dict(error=json.dumps(envelope.to_dict()), error_type=envelope.error_type,
+                                        failure_category="transient" if retryable else "permanent")
+                checkpoint_store.put("thematic_review", checkpoint_key, index, status,
+                                     payload=review_payload(existing_review), **error_fields)
             return {
                 "publication_text": publication_text,
                 "reviewed": 0,
@@ -161,14 +187,7 @@ class PublicationReviewStage:
                     if is_retryable_error(error)
                     else "terminal_error",
                     payload={
-                        "text_ref": text_ref,
-                        "review": publication_text[AGENTIC_CURATOR],
-                        "input_hash": input_hash,
-                        "identity_hash": identity_hash,
-                        "review_contract_version": REVIEW_CONTRACT_VERSION,
-                        "strategy": strategy,
-                        "publication_ref": publication_ref,
-                        "reviewer_identity": reviewer_identity,
+                        **review_payload(publication_text[AGENTIC_CURATOR]),
                         **(
                             {"next_retry_at": float(error.retry_at)}
                             if getattr(error, "retry_at", None) is not None
@@ -209,16 +228,7 @@ class PublicationReviewStage:
                 checkpoint_key,
                 index,
                 "available" if accepted else "terminal_error",
-                payload={
-                    "text_ref": text_ref,
-                    "review": publication_text[AGENTIC_CURATOR],
-                    "input_hash": input_hash,
-                    "identity_hash": identity_hash,
-                    "review_contract_version": REVIEW_CONTRACT_VERSION,
-                    "strategy": strategy,
-                    "publication_ref": publication_ref,
-                    "reviewer_identity": reviewer_identity,
-                },
+                payload=review_payload(publication_text[AGENTIC_CURATOR]),
             )
         return {
             "publication_text": publication_text,

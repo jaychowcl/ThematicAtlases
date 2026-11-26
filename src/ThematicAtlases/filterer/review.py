@@ -210,6 +210,7 @@ class PublicationTextReviewer:
         strategy: str = "direct",
         max_review_criteria: int = 12,
         review_filter: str = "none",
+        review_snapshot=None,
     ) -> dict:
         self.validate_options(theme=theme, review_filter=review_filter, strategy=strategy)
         validate_max_review_criteria(max_review_criteria)
@@ -236,6 +237,15 @@ class PublicationTextReviewer:
             if total
             else None
         )
+        input_hashes = {
+            ref: self._review_input_hash(
+                publication_text=text, context=contexts.get(ref, {}), theme=theme,
+                strategy=strategy, reviewer_identity=reviewer_identity, criteria=criteria,
+            )
+            for ref, text in publication_texts.items()
+        }
+        if review_snapshot is not None:
+            review_snapshot.bind_inputs(input_hashes)
         for index, (publication_ref, publication_text) in enumerate(
             publication_texts.items(), start=1
         ):
@@ -248,14 +258,7 @@ class PublicationTextReviewer:
                 )
             publication_text = dict(publication_text)
             context = contexts.get(publication_ref, {})
-            input_hash = self._review_input_hash(
-                publication_text=publication_text,
-                context=context,
-                theme=theme,
-                strategy=strategy,
-                reviewer_identity=reviewer_identity,
-                criteria=criteria,
-            )
+            input_hash = input_hashes[publication_ref]
             identity_hash = self._review_identity_hash(
                 publication_text=publication_text,
                 context=context,

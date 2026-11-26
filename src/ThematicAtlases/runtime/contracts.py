@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 WORKFLOW_CHECKPOINT_CONTRACT = "2.0"
+REVIEW_SNAPSHOT_FORMAT = 1
 
 
 def validate_trace(directory, *, required=True):

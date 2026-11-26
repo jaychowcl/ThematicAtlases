@@ -1,0 +1,175 @@
+"""Ordered pre-filter membership and read-only review snapshots for current traces."""
+from contextlib import closing, contextmanager
+import json
+from pathlib import Path
+import sqlite3
+import zlib
+
+from ThematicAtlases.runtime.contracts import REVIEW_SNAPSHOT_FORMAT, validate_trace
+from ThematicAtlases.runtime.evidence import referenced_text
+from ThematicAtlases.runtime.trace import _safe_path_component, atomic_text_output
+
+ARTIFACT = "resume_review_progress.json"
+
+
+class ReviewSnapshot:
+    def __init__(self, trace):
+        self.trace = trace
+        self.store = trace.checkpoint_store
+        self.started = False
+
+    @contextmanager
+    def roster(self, publication_texts, checkpoint_key):
+        """Capture accession envelopes during the ordinary review-context traversal."""
+        with closing(sqlite3.connect(self.store.path, timeout=30)) as db, db:
+            # Context extraction can be expensive. Stage private data without taking
+            # the main database's writer lock away from active stage workers.
+            db.execute("PRAGMA temp_store=FILE")
+            db.execute("CREATE TEMP TABLE incoming_accessions (ordinal INTEGER PRIMARY KEY, record BLOB)")
+
+            def observe(accessions):
+                for ordinal, accession in enumerate(accessions):
+                    encoded = json.dumps(accession, separators=(",", ":")).encode()
+                    db.execute("INSERT INTO incoming_accessions VALUES (?, ?)",
+                               (ordinal, zlib.compress(encoded, level=1)))
+                    yield accession
+
+            yield observe
+            db.commit()
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("CREATE TABLE IF NOT EXISTS review_accessions "
+                       "(ordinal INTEGER PRIMARY KEY, record BLOB NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS review_publications "
+                       "(ordinal INTEGER PRIMARY KEY, ref TEXT UNIQUE NOT NULL, "
+                       "review_key TEXT NOT NULL, fields TEXT NOT NULL, input_hash TEXT)")
+            db.execute("DELETE FROM review_accessions")
+            db.execute("DELETE FROM review_publications")
+            db.executemany(
+                "INSERT INTO review_publications(ordinal, ref, review_key, fields) VALUES (?, ?, ?, ?)",
+                ((i, ref, checkpoint_key(ref), json.dumps({
+                    k: None if k == "text" else v for k, v in pub.items() if k != "agentic_curator"
+                })) for i, (ref, pub) in enumerate(publication_texts.items())),
+            )
+            db.execute("INSERT INTO review_accessions SELECT * FROM incoming_accessions")
+            db.execute("INSERT OR REPLACE INTO checkpoint_meta VALUES ('review_snapshot_state', ?)",
+                       (json.dumps("partial"),))
+        self.started = True
+
+    def bind_inputs(self, hashes):
+        with closing(sqlite3.connect(self.store.path, timeout=30)) as db, db:
+            db.executemany("UPDATE review_publications SET input_hash=? WHERE ref=?",
+                           ((digest, ref) for ref, digest in hashes.items()))
+
+    def finish(self, accessions, publication_texts):
+        self.store.set_meta("review_snapshot_state", "finished")
+        if self.trace.debug_snapshots:
+            self.trace.write(ARTIFACT, {"accessions": accessions, "publication_texts": publication_texts})
+
+
+class _CheckpointReader:
+    """Resolve one stage key on the exporter's already-open read transaction."""
+    def __init__(self, db):
+        self.db = db
+
+    def get(self, stage, key):
+        row = self.db.execute("SELECT status, payload FROM checkpoint_items WHERE stage=? AND item_key=?",
+                              (stage, key)).fetchone()
+        if row is not None:
+            return {"status": row[0], "payload": json.loads(row[1]) if row[1] else {}}
+        return None
+
+
+def _reviewed_publications(db):
+    from ThematicAtlases.filterer.review import REVIEW_CONTRACT_VERSION
+
+    reader = _CheckpointReader(db)
+    for ref, key, fields, input_hash in db.execute(
+        "SELECT ref, review_key, fields, input_hash FROM review_publications ORDER BY ordinal"
+    ):
+        row = reader.get("thematic_review", key)
+        if not input_hash or not row or row["status"] not in {"available", "terminal_error", "retryable_error"}:
+            continue
+        decision = row["payload"]
+        if decision.get("input_hash") != input_hash:
+            continue
+        review = decision.get("review")
+        if (decision.get("publication_ref") != ref or decision.get("review_contract_version") != REVIEW_CONTRACT_VERSION
+                or not isinstance(review, dict) or review.get("review_input_hash") != input_hash):
+            raise ValueError(f"Incompatible thematic review checkpoint for {ref}")
+        pub = json.loads(fields)
+        reference = decision.get("text_ref") or {}
+        if reference.get("key") != (pub.get("checkpoint_key") or f"ref:{ref}"):
+            raise ValueError(f"Mismatched evidence reference for {ref}")
+        evidence = referenced_text(reader, reference)
+        if evidence is None:
+            raise ValueError(f"Missing or changed source evidence for {ref}")
+        if "text" in pub:
+            pub["text"] = evidence["text"]
+        pub["agentic_curator"] = review
+        yield ref, pub
+
+
+def _write_entries(stream, entries, *, keyed=False):
+    """Match the managed indent=2 representation while retaining only one row."""
+    first = True
+    count = 0
+    for key, item in entries:
+        stream.write("\n    " if first else ",\n    ")
+        first = False
+        if keyed:
+            stream.write(json.dumps(key) + ": ")
+        stream.write(json.dumps(item, indent=2).replace("\n", "\n    "))
+        count += 1
+    if count:
+        stream.write("\n  ")
+    return count
+
+
+def _export_destination(directory, manifest, out):
+    dest = Path(out).resolve()
+    if dest.is_relative_to(directory) or any((p / "00_run_manifest.json").is_file() for p in dest.parents):
+        raise ValueError("Choose an export destination outside managed trace directories")
+    run_root = (manifest.get("runtime_provenance") or {}).get("run_directory")
+    if run_root and dest.is_relative_to(Path(run_root).resolve()):
+        raise ValueError("Choose an export destination outside the managed run directory")
+    paths = [Path(manifest[k]).resolve() for k in
+             ("atlas_out", "out", "harmonization_details_out", "unsupported_accessions_out") if manifest.get(k)]
+    for path in paths:
+        if dest in {path, path.with_suffix(".summary.json"), path.with_suffix(".unsupported_accessions.json")}:
+            raise ValueError("Choose an export destination separate from managed atlas outputs")
+    return dest
+
+
+def export_review_snapshot(dev_out_dir, run_id, out):
+    directory = (Path(dev_out_dir) / _safe_path_component(run_id, "run_id")).resolve()
+    manifest = validate_trace(directory)
+    if manifest.get("run_id") != run_id or manifest.get("review_snapshot_format") != REVIEW_SNAPSHOT_FORMAT:
+        raise ValueError("Unsupported review snapshot format for this trace")
+    dest = _export_destination(directory, manifest, out)
+    uri = (directory / "atlas_run.sqlite3").as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=30)) as db:
+        db.execute("PRAGMA query_only=ON")
+        db.execute("BEGIN")
+        if db.execute("SELECT 1 FROM run WHERE run_id=?", (run_id,)).fetchone() is None:
+            raise ValueError("Checkpoint identity differs from the selected trace")
+        state = db.execute("SELECT value FROM checkpoint_meta WHERE key='review_snapshot_state'").fetchone()
+        status = json.loads(state[0]) if state else "not_started"
+        if status == "external_filter":
+            raise ValueError("The injected filter did not provide a checkpoint-backed pre-filter roster")
+        if status not in {"not_started", "partial", "finished"}:
+            raise ValueError("Unsupported review snapshot state")
+        expected, recorded = None, 0
+        with atomic_text_output(dest) as stream:
+            stream.write('{\n  "accessions": [')
+            if state:
+                rows = db.execute("SELECT ordinal, record FROM review_accessions ORDER BY ordinal")
+                _write_entries(stream, ((i, json.loads(zlib.decompress(data))) for i, data in rows))
+            stream.write('],\n  "publication_texts": {')
+            if state:
+                expected = db.execute("SELECT count(*) FROM review_publications").fetchone()[0]
+                recorded = _write_entries(stream, _reviewed_publications(db), keyed=True)
+            if status == "finished" and recorded != expected:
+                raise ValueError("Finished review roster disagrees with its committed decisions")
+            stream.write("}\n}")
+    return {"run_id": run_id, "state": status, "expected_papers": expected,
+            "recorded_papers": recorded, "out": str(dest)}

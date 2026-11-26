@@ -479,6 +479,7 @@ class Atlas:
         _review_progress_callback=None,
         _checkpoint_store=None,
         max_review_criteria: int = 12,
+        _review_trace=None,
     ) -> dict:
         options = dict(
             jsons=jsons,
@@ -500,7 +501,30 @@ class Atlas:
                 name="_checkpoint_store",
             )
         )
-        return self._filterer.filter_jsons(**options)
+        latest = None
+        snapshot = None
+        if _review_trace is not None:
+            from ThematicAtlases.runtime.review_snapshot import ARTIFACT, ReviewSnapshot
+            parameters = inspect.signature(self._filterer.filter_jsons).parameters
+            snapshot = ReviewSnapshot(_review_trace)
+            options.update(self._checkpoint_keyword(self._filterer.filter_jsons, snapshot, "_review_snapshot"))
+            if ("_review_snapshot" not in parameters and "_review_progress_callback" in parameters
+                    and _review_progress_callback is None):
+                # Older injected filters can expose the pre-filter texts only through this callback.
+                def remember(texts):
+                    nonlocal latest
+                    if _review_trace.debug_snapshots:
+                        latest = texts
+
+                options["_review_progress_callback"] = remember
+        result = self._filterer.filter_jsons(**options)
+        if snapshot is not None and not snapshot.started:
+            if theme is not None:
+                snapshot.store.set_meta("review_snapshot_state", "external_filter")
+            if latest is not None:
+                accessions = self._filterer.accessions_with_publication_text_refs(jsons, latest)
+                _review_trace.write(ARTIFACT, {"accessions": accessions, "publication_texts": latest})
+        return result
 
     def _harmonize_jsons(self, datasets: dict) -> dict:
         return self._harmonizer.harmonize_jsons(datasets=datasets)
