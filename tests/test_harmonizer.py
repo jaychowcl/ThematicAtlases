@@ -108,6 +108,8 @@ def test_harmonize_datasets_prefers_patch_first_typed_miniml_boundary() -> None:
                 "harmonization_patch": miniml_harmonization_patch_from_targets(
                     kwargs["miniml_json"], [target]
                 ).to_mapping(),
+                "target_checker": {"pruned": [{"id": "other", "reason": "duplicate"}],
+                                   "added": [{"id": "target-1", "source_id": "sample"}]},
                 "pending_review": [],
                 "extension_registry": [],
                 "review_required": False,
@@ -125,6 +127,7 @@ def test_harmonize_datasets_prefers_patch_first_typed_miniml_boundary() -> None:
 
     metadata = result["accessions"][0]["accession_metadata"]
     source = metadata["sample"][0]["channel"][0]["source"]
+    assert details[0]["target_checker"]["pruned"] == [{"id": "other", "reason": "duplicate"}]
     assert source["hz_organism_part"] == "lung"
     assert details[0]["harmonization_patch"]["schema_version"] == "3.2"
     retained = metadata["extensions"]["msc_harmonization"]["patches"]
@@ -871,6 +874,33 @@ def test_harmonizer_parallel_workers_preserve_accession_order() -> None:
         "GSE3",
         "GSE4",
     ]
+
+
+def test_injected_mutable_provider_results_remain_owned_by_each_study(tmp_path) -> None:
+    class MutableHarmonizer:
+        def __init__(self):
+            self.pending = []
+
+        def harmonize_miniml_json(self, *, miniml_json, **kwargs):
+            self.pending[:] = [{"label": miniml_json["owner"]}]
+            return harmonization_result(
+                miniml_json, pending_review=self.pending, harmonization_targets=[],
+                status=operation_status(publication=PublicationDisposition.REVIEW_REQUIRED),
+                workflow="local_rag_ols", target_paths=[],
+            )
+
+    accessions = [
+        {"datalink_id": f"GSE{n}", "accession_metadata": {"owner": f"donor-{n}"}}
+        for n in (1, 2)
+    ]
+    sidecar = tmp_path / "details.json"
+    provider = MutableHarmonizer()
+    stage = AtlasHarmonizer(ontology_harmonizer=provider, max_workers=2)
+    _, details = stage.harmonize_datasets({"accessions": accessions}, details_out=str(sidecar))
+    provider.pending.clear()
+    expected = [[{"label": "donor-1"}], [{"label": "donor-2"}]]
+    assert [row["pending_review"] for row in details] == expected
+    assert json.loads(sidecar.read_text()) == details
 
 
 def test_harmonizer_rejects_zero_workers() -> None:

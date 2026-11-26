@@ -1,6 +1,8 @@
 """HarmonizationStage: a typed operation shared by caller-specific scheduling."""
 from __future__ import annotations
 from agentic_curator.llm.generation import operation_context
+from contextlib import nullcontext
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, TYPE_CHECKING
 from .results import HarmonizationResult
@@ -154,14 +156,18 @@ class HarmonizationStage:
                     len(item["indices"]),
                 )
                 try:
-                    with operation_context(accessions=[accessions[i].get('datalink_id') for i in item['indices']]):
+                    concurrent = getattr(ontology_harmonizer, "concurrent_harmonization", False) is True
+                    guard = nullcontext() if concurrent else stage_owner._provider_lock
+                    with guard, operation_context(accessions=[accessions[i].get('datalink_id') for i in item['indices']]):
                         harmonization = stage_owner._harmonize_metadata(
                             ontology_harmonizer,
                             metadata=item["metadata"],
                             publication_context=item["publication_context"],
                             options=item["harmonization_options"],
                         )
-                    stage_owner._validated_operation_status(harmonization)
+                        stage_owner._validated_operation_status(harmonization)
+                        if not concurrent:
+                            harmonization = deepcopy(harmonization)
                     return harmonization, None
                 except Exception as error:
                     return None, error
@@ -237,6 +243,7 @@ class HarmonizationStage:
                     if "controls" in harmonization:
                         details[index]["controls"] = harmonization["controls"]
                     for field in (
+                        "target_checker",
                         "harmonization_patch",
                         "source_provenance",
                         "pending_review",

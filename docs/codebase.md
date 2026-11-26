@@ -673,6 +673,8 @@ the Python API, or the canonical parent-adapter workflow documented in the
 <a id="public-api-reference"></a>
 ## Public API reference
 
+The native adapter recognizes supported atlas versions through the domain validator. Dataset relevance counts use AC’s criterion and accession evidence contract. Historical decisions remain in the native review and unsupported positives count as uncertain. Harmonization sidecars include the target checker's source references, additions, removals and reasons. Resume passes the completed stage details into publication so each target occurrence survives. A shared provider without invocation isolation is serialized during harmonization and result capture.
+
 ### Support classification
 
 - **Formal exports:** names in a package `__all__`. These are the declared

@@ -315,6 +315,31 @@ def _normalized(value) -> str:
     return " ".join(str(value or "").lower().replace("_", " ").replace("-", " ").split())
 
 
+def _native_accession_decision(assessment, review, publication, dataset):
+    from agentic_curator.curators.thematic_reviewer.grounding import (
+        EVIDENCE_CONTRACT_VERSION, qualifies_with_evidence, verify_evidence_reference,
+    )
+    decision = assessment.get("decision")
+    if decision != "qualifies":
+        return decision
+    if not qualifies_with_evidence(assessment, [c.get("id") for c in getattr(review, "criteria_definitions", ())]):
+        return "uncertain"
+    if str(getattr(review, "evidence_contract_version", None)) == str(EVIDENCE_CONTRACT_VERSION):
+        return decision
+    # Earlier reviews did not certify ownership. Recheck the available native
+    # sources, preserving the original decision when an exact source is absent.
+    from ThematicAtlases.filterer.review import build_miniml_metadata_context
+    context = build_miniml_metadata_context(getattr(dataset, "metadata", None), include_series_context=True)
+    for criterion in assessment["criteria"]:
+        try:
+            verify_evidence_reference(criterion["evidence"], accession=dataset.dataset_id,
+                title=getattr(publication, "title", None), publication_text=getattr(publication, "abstract", None),
+                metadata=[{"accession": dataset.dataset_id, "context": context}])
+        except ValueError:
+            return "uncertain"
+    return decision
+
+
 def native_quality_summary(document):
     """Report retention, review evidence and mapping coverage as separate axes."""
     publications = {p.publication_id: p for p in document.publications}
@@ -334,8 +359,10 @@ def native_quality_summary(document):
                  for r in reviews):
             category = 'uncertain'
         else:
-            decisions = [[a.get('decision') for a in r.accession_assessments
-                          if a.get('accession') == dataset.dataset_id] for r in reviews]
+            decisions = [[
+                _native_accession_decision(a, r, publications[key], dataset)
+                for a in r.accession_assessments if a.get('accession') == dataset.dataset_id
+            ] for key, r in zip(dataset.publication_ids, reviews)]
             if all(values and set(values) == {'qualifies'} for values in decisions):
                 category = 'validated_relevant'
             elif all(values and set(values) == {'exclude'} for values in decisions):

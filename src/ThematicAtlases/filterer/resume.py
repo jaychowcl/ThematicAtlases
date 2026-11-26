@@ -4,6 +4,8 @@ from ThematicAtlases.runtime.views import CheckpointViews
 from ThematicAtlases.integrations.magetab import SourceEvidenceCompatibilityError
 
 import json
+from dataclasses import dataclass, asdict
+from functools import partial
 import logging
 import signal
 import threading
@@ -33,6 +35,19 @@ _REVIEWABLE_METADATA_STATUSES = frozenset(
 )
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class _SnapshotCounts:
+    """Counters shared by one recovery invocation and its progress writer."""
+    publication_text_deferred_count: int = 0
+    publication_text_timeout_count: int = 0
+    review_deferred_count: int = 0
+    review_timeout_count: int = 0
+    review_cooldown_deferred_count: int = 0
+    review_action_count: int = 0
+    review_completed_action_count: int = 0
+    review_reused_count: int = 0
 
 
 class SnapshotItemTimeout(TimeoutError):
@@ -355,9 +370,43 @@ class TracePublicationReviewResumer:
                 result,
             )
             return result
+        counts = _SnapshotCounts()
+        publication_texts = self._collect_snapshot_texts(
+            eligible_publications, accessions, filterer, store, metadata_summary, counts,
+            continue_snapshot_work, main_allows_snapshot_work, publication_text_item_timeout_seconds)
+        accessions_with_refs = filterer.accessions_with_publication_text_refs(
+            jsons=accessions,
+            publication_texts=publication_texts,
+        )
+
+        write_progress = partial(
+            self._write_snapshot_progress, counts=counts, trace=trace, accessions=accessions,
+            filterer=filterer, total=len(publication_texts), metadata_summary=metadata_summary,
+            main_phase_name=main_phase_name)
+        contexts = self._publication_text_reviewer.publication_review_contexts(
+            accessions=accessions_with_refs
+        )
+        resolved_reviewer = reviewer
+        if publication_texts and resolved_reviewer is None:
+            resolved_reviewer = self._publication_text_reviewer._reviewer(max_review_criteria=manifest.get("max_review_criteria", 12))
+        model_metrics_before = self._reviewer_provider_metrics(resolved_reviewer)
+        reviewed_texts = self._review_snapshot_publications(
+            publication_texts, contexts, store, counts, write_progress, metadata_summary,
+            continue_snapshot_work, main_allows_snapshot_work, review_action_limit,
+            review_item_timeout_seconds, strategy, resolved_theme, resolved_reviewer, manifest)
+        if metadata_summary is not None:
+            metrics_after = self._reviewer_provider_metrics(resolved_reviewer)
+            metadata_summary["yielded_to_main"] = not main_allows_snapshot_work()
+            for metric, previous in model_metrics_before.items():
+                metadata_summary[metric] = max(metrics_after[metric] - previous, 0)
+        return write_progress(reviewed_texts)
+
+    def _collect_snapshot_texts(
+        self, eligible_publications, accessions, filterer, store, metadata_summary, counts,
+        continue_snapshot_work, main_allows_snapshot_work, publication_text_item_timeout_seconds,
+    ):
+        """Collect each requested text once and retain lock, timeout and cancellation outcomes."""
         publication_texts = {}
-        publication_text_deferred_count = 0
-        publication_text_timeout_count = 0
         for publication_key in self._sorted_publication_keys(eligible_publications):
             if not continue_snapshot_work():
                 if metadata_summary is not None:
@@ -380,21 +429,21 @@ class TracePublicationReviewResumer:
                         checkpoint_store=store,
                     )
             except SnapshotItemTimeout:
-                publication_text_timeout_count += 1
+                counts.publication_text_timeout_count += 1
                 logger.warning(
                     "Incremental publication text timed out publication_key=%r",
                     publication_key,
                 )
                 continue
             except CheckpointItemLockTimeout:
-                publication_text_deferred_count += 1
+                counts.publication_text_deferred_count += 1
                 logger.info(
                     "Incremental publication text deferred for busy item publication_key=%r",
                     publication_key,
                 )
                 continue
             except Exception as error:
-                publication_text_deferred_count += 1
+                counts.publication_text_deferred_count += 1
                 logger.warning(
                     "Incremental publication text deferred publication_key=%r error_type=%s",
                     publication_key,
@@ -402,78 +451,45 @@ class TracePublicationReviewResumer:
                 )
                 continue
             if not collected_texts:
-                publication_text_deferred_count += 1
+                counts.publication_text_deferred_count += 1
                 continue
             publication_texts.update(collected_texts)
+        return publication_texts
 
-        accessions_with_refs = filterer.accessions_with_publication_text_refs(
-            jsons=accessions,
-            publication_texts=publication_texts,
-        )
+    @staticmethod
+    def _write_snapshot_progress(
+        reviewed_texts, *, counts, trace, accessions, filterer, total, metadata_summary,
+        main_phase_name,
+    ):
+        """Persist the progress visible to both snapshot readers and checkpoint resume."""
+        if metadata_summary is not None:
+            actionable = max(total - counts.review_reused_count - counts.review_cooldown_deferred_count, 0)
+            metadata_summary.update(asdict(counts), main_phase=main_phase_name(),
+                review_actionable_count=actionable,
+                review_remaining_actionable_count=max(actionable - counts.review_action_count, 0))
+        result = {
+            "accessions": filterer.accessions_with_publication_text_refs(
+                jsons=accessions,
+                publication_texts=reviewed_texts,
+            ),
+            "publication_texts": reviewed_texts,
+        }
+        if metadata_summary is not None:
+            result["metadata_summary"] = metadata_summary
+        trace.write("incremental_review_progress.json", result)
+        return result
 
-        def write_progress(reviewed_texts: dict) -> None:
-            review_actionable_count = max(
-                len(publication_texts)
-                - review_reused_count
-                - review_cooldown_deferred_count,
-                0,
-            )
-            if metadata_summary is not None:
-                metadata_summary.update(
-                    {
-                        "main_phase": main_phase_name(),
-                        "publication_text_deferred_count": (
-                            publication_text_deferred_count
-                        ),
-                        "publication_text_timeout_count": (
-                            publication_text_timeout_count
-                        ),
-                        "review_deferred_count": review_deferred_count,
-                        "review_timeout_count": review_timeout_count,
-                        "review_cooldown_deferred_count": (
-                            review_cooldown_deferred_count
-                        ),
-                        "review_action_count": review_action_count,
-                        "review_completed_action_count": (
-                            review_completed_action_count
-                        ),
-                        "review_reused_count": review_reused_count,
-                        "review_actionable_count": review_actionable_count,
-                        "review_remaining_actionable_count": max(
-                            review_actionable_count - review_action_count,
-                            0,
-                        ),
-                    }
-                )
-            progress = {
-                "accessions": filterer.accessions_with_publication_text_refs(
-                    jsons=accessions,
-                    publication_texts=reviewed_texts,
-                ),
-                "publication_texts": reviewed_texts,
-            }
-            if metadata_summary is not None:
-                progress["metadata_summary"] = metadata_summary
-            trace.write("incremental_review_progress.json", progress)
-
+    def _review_snapshot_publications(
+        self, publication_texts, contexts, store, counts, write_progress, metadata_summary,
+        continue_snapshot_work, main_allows_snapshot_work, review_action_limit,
+        review_item_timeout_seconds, strategy, resolved_theme, resolved_reviewer, manifest,
+    ):
+        """Resume reviews from their own checkpoints and persist each action before advancing."""
         reviewed_texts = {}
-        review_deferred_count = 0
-        review_timeout_count = 0
-        review_cooldown_deferred_count = 0
-        review_action_count = 0
-        review_completed_action_count = 0
-        review_reused_count = 0
-        contexts = self._publication_text_reviewer.publication_review_contexts(
-            accessions=accessions_with_refs
-        )
-        resolved_reviewer = reviewer
-        if publication_texts and resolved_reviewer is None:
-            resolved_reviewer = self._publication_text_reviewer._reviewer(max_review_criteria=manifest.get("max_review_criteria", 12))
-        model_metrics_before = self._reviewer_provider_metrics(resolved_reviewer)
         for publication_ref in sorted(publication_texts):
             if (
                 review_action_limit is not None
-                and review_action_count >= review_action_limit
+                and counts.review_action_count >= review_action_limit
             ):
                 break
             if not continue_snapshot_work():
@@ -498,7 +514,7 @@ class TracePublicationReviewResumer:
                 and checkpoint_before.get("status") == "retryable_error"
                 and cooldown_pending
             ):
-                review_cooldown_deferred_count += 1
+                counts.review_cooldown_deferred_count += 1
                 write_progress(reviewed_texts)
                 continue
             try:
@@ -523,8 +539,8 @@ class TracePublicationReviewResumer:
                         )
                     )
             except SnapshotItemTimeout:
-                review_action_count += 1
-                review_timeout_count += 1
+                counts.review_action_count += 1
+                counts.review_timeout_count += 1
                 logger.warning(
                     "Incremental thematic review timed out publication_ref=%s",
                     publication_ref,
@@ -532,7 +548,7 @@ class TracePublicationReviewResumer:
                 write_progress(reviewed_texts)
                 continue
             except CheckpointItemLockTimeout:
-                review_deferred_count += 1
+                counts.review_deferred_count += 1
                 logger.info(
                     "Incremental thematic review deferred for busy item publication_ref=%s",
                     publication_ref,
@@ -540,8 +556,8 @@ class TracePublicationReviewResumer:
                 write_progress(reviewed_texts)
                 continue
             except Exception as error:
-                review_action_count += 1
-                review_deferred_count += 1
+                counts.review_action_count += 1
+                counts.review_deferred_count += 1
                 retryable = is_retryable_error(error)
                 if checkpoint_before is None or checkpoint_before.get(
                     "status"
@@ -550,7 +566,7 @@ class TracePublicationReviewResumer:
                     store.put(
                         "thematic_review",
                         checkpoint_key,
-                        review_action_count,
+                        counts.review_action_count,
                         "retryable_error" if retryable else "terminal_error",
                         payload={
                             "contract_version": 1,
@@ -582,80 +598,19 @@ class TracePublicationReviewResumer:
                 continue
             checkpoint_after = store.get("thematic_review", checkpoint_key)
             if checkpoint_after != checkpoint_before:
-                review_action_count += 1
+                counts.review_action_count += 1
             reviewed_publication = reviewed.get(publication_ref, {})
             review_trace = reviewed_publication.get("agentic_curator", {})
             if review_trace.get("review_status") == "failed":
-                review_deferred_count += 1
+                counts.review_deferred_count += 1
             else:
                 if checkpoint_after != checkpoint_before:
-                    review_completed_action_count += 1
+                    counts.review_completed_action_count += 1
                 elif checkpoint_before is not None:
-                    review_reused_count += 1
+                    counts.review_reused_count += 1
                 reviewed_texts.update(reviewed)
             write_progress(reviewed_texts)
-
-        if metadata_summary is not None:
-            model_metrics_after = self._reviewer_provider_metrics(
-                resolved_reviewer
-            )
-            review_actionable_count = max(
-                len(publication_texts)
-                - review_reused_count
-                - review_cooldown_deferred_count,
-                0,
-            )
-            metadata_summary.update(
-                {
-                    "main_phase": main_phase_name(),
-                    "yielded_to_main": not main_allows_snapshot_work(),
-                    "publication_text_deferred_count": (
-                        publication_text_deferred_count
-                    ),
-                    "publication_text_timeout_count": (
-                        publication_text_timeout_count
-                    ),
-                    "review_deferred_count": review_deferred_count,
-                    "review_timeout_count": review_timeout_count,
-                    "review_cooldown_deferred_count": (
-                        review_cooldown_deferred_count
-                    ),
-                    "review_action_count": review_action_count,
-                    "review_completed_action_count": review_completed_action_count,
-                    "review_reused_count": review_reused_count,
-                    "review_actionable_count": review_actionable_count,
-                    "review_remaining_actionable_count": max(
-                        review_actionable_count - review_action_count,
-                        0,
-                    ),
-                    "provider_attempts": max(
-                        model_metrics_after["provider_attempts"]
-                        - model_metrics_before["provider_attempts"],
-                        0,
-                    ),
-                    "retry_count": max(
-                        model_metrics_after["retry_count"]
-                        - model_metrics_before["retry_count"],
-                        0,
-                    ),
-                    "rate_wait_seconds": max(
-                        model_metrics_after["rate_wait_seconds"]
-                        - model_metrics_before["rate_wait_seconds"],
-                        0.0,
-                    ),
-                }
-            )
-        result = {
-            "accessions": filterer.accessions_with_publication_text_refs(
-                jsons=accessions,
-                publication_texts=reviewed_texts,
-            ),
-            "publication_texts": reviewed_texts,
-        }
-        if metadata_summary is not None:
-            result["metadata_summary"] = metadata_summary
-        trace.write("incremental_review_progress.json", result)
-        return result
+        return reviewed_texts
 
     @staticmethod
     def _reviewer_provider_metrics(reviewer) -> dict:

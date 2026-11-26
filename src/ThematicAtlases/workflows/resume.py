@@ -84,4 +84,4 @@ class ResumeAtlasWorkflow:
         store.set_meta('pipeline_position', {'stage':'harmonization', 'state':'complete'})
         if stop_after == 'harmonization':
             return context._pause_at_stage(trace=trace, stage=stop_after, result=result)
-        return context._write_resumed_outputs(result=result, out=output, trace=trace)
+        return context._write_resumed_outputs(result=result, out=output, trace=trace, harmonization_details=details)

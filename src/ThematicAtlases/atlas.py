@@ -578,7 +578,7 @@ class Atlas:
             options["theme"] = None
             options["review_filter"] = "none"
         result = self.collect_datasets(**options)
-        if isinstance(result, dict) and result.get("schema_version") in {"1.0", "1.1"}:
+        if isinstance(result, dict) and ("schema_version" in result or "datasets" in result):
             document = AtlasDocument.from_mapping(result)
             if resolution is not None:
                 resolution["queries"] = list(document.run.config.queries)
@@ -629,12 +629,14 @@ class Atlas:
         out: str | None,
         trace: DevTraceWriter,
         artifact_role: str = "final_atlas",
+        harmonization_details=None,
     ) -> dict:
         return self._run_lifecycle.write_resumed_outputs(
             result,
             out,
             trace,
             artifact_role,
+            harmonization_details=harmonization_details,
         )
 
     def _resume_run_directory(self, dev_out_dir: str, run_id: str | None) -> Path:

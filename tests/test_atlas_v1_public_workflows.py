@@ -374,3 +374,24 @@ def test_generated_run_ids_are_lexically_sortable_and_collision_resistant():
         for run_id in run_ids
     )
     assert run_ids == sorted(run_ids)
+
+
+@pytest.mark.parametrize("version", ["1.0", "1.1", "1.2", "9.9"])
+def test_forwarded_native_collection_versions(version):
+    from ThematicAtlases.harmonizer import AtlasHarmonizer
+
+    class Forwarded(Atlas):
+        def collect_datasets(self, **options):
+            dataset = super().collect_datasets(**options)
+            dataset["schema_version"] = version
+            return dataset
+
+    atlas = Forwarded(metadata={"atlas_id": "forward", "title": "forwarded"},
+                      collector=Collector(), filterer=Filterer(), harmonizer=AtlasHarmonizer())
+    kwargs = dict(query=["lung"], theme="lung", generate_queries=False, thematic_review=False)
+    if version == "9.9":
+        with pytest.raises(ValueError, match="schema"):
+            atlas.create_atlas(**kwargs)
+    else:
+        result = atlas.create_atlas(**kwargs)
+        assert [d["dataset_id"] for d in result["datasets"]] == ["GSE1"]

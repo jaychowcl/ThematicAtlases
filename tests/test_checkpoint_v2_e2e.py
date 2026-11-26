@@ -295,3 +295,24 @@ def test_contract_upgrade_requeues_available_truncated_text_and_invalidates_revi
     AtlasRunLifecycle.reconcile_checkpoint_contracts(trace.checkpoint_store)
     assert trace.checkpoint_store.get('publication_text', 'MED:1')['status'] == 'retryable_error'
     assert referenced_text(trace.checkpoint_store, reference) is None
+
+
+def test_resume_publishes_targets_from_the_completed_harmonization(tmp_path, monkeypatch):
+    atlas, _, _, _, provider = components()
+    original = provider.harmonize_miniml_json
+
+    def harmonize(**kwargs):
+        result = original(**kwargs)
+        result["harmonization_targets"] = [
+            {"id": "source-occurrence", "pre_hz_field": "accession", "pre_hz_label": "GSE1",
+             "occurrences": [{"pre_hz_label_path": "/series/iid"}]}]
+        return result
+
+    monkeypatch.setattr(provider, "harmonize_miniml_json", harmonize)
+    first = atlas.create_atlas(query=["fibrosis"], theme="fibrosis", generate_queries=False,
+                               dev_trace=True, dev_out_dir=str(tmp_path))
+    directory, = (p for p in tmp_path.iterdir() if (p / "00_run_manifest.json").is_file())
+    assert len(first["datasets"][0]["harmonization"]["targets"]) == 1
+    resumed = atlas.resume(dev_out_dir=str(tmp_path), run_id=directory.name)
+    assert resumed["datasets"] == first["datasets"]
+    assert provider.calls == 1

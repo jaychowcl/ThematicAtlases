@@ -112,13 +112,16 @@ class AtlasRunLifecycle:
         out: str | None,
         trace: DevTraceWriter,
         artifact_role: str = "final_atlas",
+        harmonization_details=None,
     ) -> dict:
         manifest = self.read_checkpoint(trace.directory / "00_run_manifest.json")
-        if result.get("schema_version") == "1.0":
+        if "schema_version" in result or "datasets" in result:
             document = AtlasDocument.from_mapping(result)
         else:
             from ThematicAtlases.runtime.views import CheckpointViews
-            _, details = CheckpointViews(trace.checkpoint_store, manifest).harmonization()
+            details = harmonization_details
+            if details is None:
+                _, details = CheckpointViews(trace.checkpoint_store, manifest).harmonization()
             run_status = (
                 RunStatus.RUNNING
                 if artifact_role == "collection_snapshot"

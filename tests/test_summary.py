@@ -128,8 +128,11 @@ def test_native_summary_separates_retention_review_and_match_coverage():
     from ThematicAtlases.domain import RunStatus
     records = [{'datalink_id': f'GSE{i}', 'metadata_repository': 'geo', 'publications': [{'pmid': str(i), 'publication_text_ref': str(i)}]} for i in range(1, 5)]
     reviews = {'1': {'agentic_curator': {'review_status': 'completed', 'judgement': 'relevant', 'confidence': 'high',
+                 'criteria': [{'id': 'cohort', 'description': 'Pulmonary fibrosis cohort'}],
+                 'evidence_contract_version': 3,
                  'accession_assessments': [{'accession': 'GSE1', 'decision': 'qualifies', 'confidence': 'high',
-                     'criteria': [], 'exclusion_basis': 'none', 'reason': 'Reviewed relevant dataset.'}]}},
+                     'criteria': [{'criterion_id': 'cohort', 'status': 'meets', 'evidence':
+                        {'source_id': 'GSE1', 'source_kind': 'metadata', 'quote': 'fibrosis'}}], 'exclusion_basis': 'none', 'reason': 'Reviewed relevant dataset.'}]}},
                '2': {'agentic_curator': {'review_status': 'completed', 'judgement': 'unsure'}},
                '3': {'agentic_curator': {'review_status': 'failed'}}, '4': {}}
     document = AtlasDocumentAdapter().assemble({'accessions': records, 'publication_texts': reviews}, atlas_metadata={}, run_id='test', created_at='today', theme='fibrosis', config={}, run_status=RunStatus.PARTIAL)
@@ -154,3 +157,29 @@ def test_publication_relevance_does_not_establish_dataset_acceptance():
         counts = native_quality_summary(document)['dataset_review_counts']
         assert counts['validated_relevant'] == 0
         assert counts['uncertain'] == 1
+
+
+def test_contradictory_historical_qualifies_is_preserved_but_uncertain():
+    from ThematicAtlases.publication.adapter import AtlasDocumentAdapter
+    from ThematicAtlases.publication.documents import AtlasDocumentService
+    from ThematicAtlases.domain import AtlasDocument, RunStatus
+
+    for source, status, quote in [("GSE2", "meets", "human"), ("GSE1", "fails", "mouse"),
+                                  ("GSE1", "uncertain", None)]:
+        assessment = {"accession": "GSE1", "decision": "qualifies", "confidence": "high",
+            "exclusion_basis": "none", "reason": "model",
+            "criteria": [{"criterion_id": "human", "status": status, "evidence":
+                {"source_kind": "metadata", "source_id": source, "quote": quote} if quote else None}]}
+        review = {"review_status": "completed", "strategy": "direct", "judgement": "relevant",
+                  "confidence": "high", "reasoning": "model",
+                  "criteria": [{"id": "human", "description": "Only human samples qualify."}],
+                  "accession_assessments": [assessment]}
+        record = {"datalink_id": "GSE1", "metadata_repository": "geo",
+                  "publications": [{"pmid": "1", "publication_text_ref": "1"}]}
+        doc = AtlasDocumentAdapter().assemble(
+            {"accessions": [record], "publication_texts": {"1": {"agentic_curator": review}}},
+            atlas_metadata={"atlas_id": "native", "title": "Native"}, run_id="test", created_at="today",
+            theme="human", config={}, run_status=RunStatus.PARTIAL)
+        read = AtlasDocument.from_mapping(doc.to_mapping())
+        assert read.publications[0].review.accession_assessments[0]["decision"] == "qualifies"
+        assert AtlasDocumentService.summary(read, None)["dataset_review_counts"]["uncertain"] == 1

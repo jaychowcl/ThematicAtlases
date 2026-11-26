@@ -47,6 +47,8 @@ class AtlasHarmonizer:
         resource_profile: str | ResourceProfile = "standard",
         resource_overrides: dict[str, int | float] | None = None,
     ):
+        from threading import RLock
+        self._provider_lock = RLock()
         self._ontology_harmonizer_instance = ontology_harmonizer
         self._ontology_harmonizer_factory = ontology_harmonizer_factory
         self._ontostore = ontostore
@@ -139,6 +141,7 @@ class AtlasHarmonizer:
         if execution_identity is None:
             execution_identity = self._harmonization_execution_identity()
         key_data = {
+            "harmonization_output_contract": 2,
             "metadata": metadata,
             "publication_context": publication_context,
             "harmonization_options": harmonization_options,
