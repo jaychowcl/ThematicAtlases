@@ -126,7 +126,7 @@ def _load_query_snapshot(trace_directory: Path) -> dict:
     from ThematicAtlases.runtime.snapshots import read_checkpoint_snapshot
     snapshot = read_checkpoint_snapshot(trace_directory, stages=('search_queries', 'search_pages'))
     manifest_path = trace_directory / "00_run_manifest.json"
-    if manifest_path.is_file() and json.loads(manifest_path.read_text()).get("workflow_checkpoint_contract") == "2.0":
+    if manifest_path.is_file() and json.loads(manifest_path.read_text()).get("workflow_checkpoint_contract") in {"2.0", "2.1"}:
         from ThematicAtlases.runtime.views import CheckpointViews
         resolved_queries = CheckpointViews.from_directory(trace_directory).resolved_queries()
     else:

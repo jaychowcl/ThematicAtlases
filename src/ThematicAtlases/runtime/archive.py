@@ -110,15 +110,20 @@ def workflow_activity(method):
         bound.apply_defaults()
         options = bound.arguments
         trace = options.get('_trace_writer')
+        upgrading = False
         if method.__name__ in {'resume', 'amend_queries', 'fork_run', 'migrate_discovery_run'}:
-            root = self._resume_run_directory(dev_out_dir=options['dev_out_dir'], run_id=options.get('run_id')).resolve().parent
+            directory = self._resume_run_directory(dev_out_dir=options['dev_out_dir'], run_id=options.get('run_id')).resolve()
+            root = directory.parent
+            if method.__name__ == "resume":
+                from .contracts import validate_trace
+                upgrading = validate_trace(directory).get("workflow_checkpoint_contract") == "2.0"
         elif trace is not None:
             root = trace.directory.resolve().parent
         elif options.get('dev_trace'):
             root = Path(options['dev_out_dir']).resolve()
         else:
             root = None
-        with workflow_activity_lock(root, exclusive=False) if root is not None else nullcontext():
+        with workflow_activity_lock(root, exclusive=upgrading) if root is not None else nullcontext():
             return method(self, *args, **kwargs)
     return wrapped
 

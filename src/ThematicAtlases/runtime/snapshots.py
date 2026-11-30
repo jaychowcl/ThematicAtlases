@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import sqlite3
+import json
+from . import conversion_blocks as blocks
 
 
 @dataclass(frozen=True)
@@ -11,7 +13,7 @@ class CheckpointSnapshot:
     items: tuple[dict, ...]
 
 
-def read_checkpoint_snapshot(directory: str | Path, *, stages: tuple[str, ...]) -> CheckpointSnapshot:
+def read_checkpoint_snapshot(directory: str | Path, *, stages: tuple[str, ...], storage_refs=False) -> CheckpointSnapshot:
     database = Path(directory) / 'atlas_run.sqlite3'
     if not database.is_file():
         raise FileNotFoundError(f'trace does not contain atlas_run.sqlite3: {directory}')
@@ -35,6 +37,13 @@ def read_checkpoint_snapshot(directory: str | Path, *, stages: tuple[str, ...]) 
             ))
         else:
             items = ()
+        if not storage_refs:
+            for row in items:
+                if row["stage"] == "metadata_conversion" and row["payload"]:
+                    marker = json.loads(row["payload"])
+                    if blocks.is_marker(marker):
+                        row["payload"] = json.dumps(blocks.read_conversion(connection, marker["attempt"]),
+                                                    sort_keys=True, separators=(",", ":"))
         return CheckpointSnapshot(metadata, items)
     finally:
         connection.rollback()

@@ -12,7 +12,8 @@ from contextlib import contextmanager, ExitStack
 
 import fcntl
 import requests
-from .metadata_recovery import retryable_provider_issues, retry_at
+from . import conversion_blocks as blocks
+from .metadata_recovery import has_provider_retry, has_packages, retryable_provider_issues, retry_at
 from meta_standards_converter.helpers.request_helper import (
     HostRequestCooldownDeferred,
 )
@@ -55,6 +56,10 @@ def degraded_harmonization_errors(item):
     return status.errors if status.execution is ExecutionStatus.DEGRADED else ()
 
 
+class ConversionCheckpointError(RuntimeError):
+    """An accession's storage transaction failed and can be retried intact."""
+
+
 class CheckpointItemLockTimeout(TimeoutError):
     """Report that another process retained an item lock past its deadline."""
 
@@ -72,7 +77,7 @@ class CheckpointStore:
     ):
         self.path = Path(path)
         from ThematicAtlases.runtime.contracts import validate_trace
-        validate_trace(self.path.parent, required=False)
+        self._inline_trace = validate_trace(self.path.parent, required=False).get("workflow_checkpoint_contract") == "2.0"
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self.default_item_lock_timeout_seconds = self._validated_lock_timeout(
@@ -179,6 +184,7 @@ class CheckpointStore:
                 "UPDATE checkpoint_meta SET value = ? WHERE key = ?",
                 (json.dumps(self.SCHEMA_VERSION), "schema_version"),
             )
+            blocks.create_tables(connection)
             self._initialize_atlas_projection(connection)
 
     @staticmethod
@@ -305,6 +311,9 @@ class CheckpointStore:
                    item.last_attempt_at, item.error_type,
                    item.failure_category
             FROM checkpoint_items AS item CROSS JOIN run
+            WHERE NOT EXISTS (SELECT 1 FROM work_items AS existing
+                WHERE existing.run_id=run.run_id AND existing.stage=item.stage
+                  AND existing.source_type='checkpoint' AND existing.source_key=item.item_key)
             """
         )
         connection.execute(
@@ -478,83 +487,111 @@ class CheckpointStore:
     ) -> None:
         if status not in CHECKPOINT_STATUSES:
             raise ValueError(f"unsupported checkpoint status: {status!r}")
-        payload_json = None if payload is None else self._json(payload)
+        if stage == "metadata_conversion" and isinstance(payload, dict):
+            fields = dict(payload)
+            self.put_conversion(key, ordinal, status, packages=fields.pop("packages", blocks.ABSENT),
+                                outcome=fields.pop("outcome", blocks.ABSENT),
+                                last_failure=fields.pop("last_failure", blocks.ABSENT), fields=fields,
+                                error=error, error_type=error_type, failure_category=failure_category)
+            return
         with self._lock, self._connection() as connection:
-            previous = connection.execute(
-                "SELECT * FROM checkpoint_items WHERE stage = ? AND item_key = ?",
-                (stage, key),
-            ).fetchone()
-            if previous is not None:
-                connection.execute(
-                    """
-                    INSERT INTO checkpoint_attempt_history(
-                        stage, item_key, ordinal, status, payload, error,
-                        attempt_count, first_failed_at, last_attempt_at,
-                        error_type, failure_category
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        previous["stage"],
-                        previous["item_key"],
-                        previous["ordinal"],
-                        previous["status"],
-                        previous["payload"],
-                        previous["error"],
-                        previous["attempt_count"],
-                        previous["first_failed_at"],
-                        previous["last_attempt_at"],
-                        previous["error_type"],
-                        previous["failure_category"],
-                    ),
-                )
-            failed = status in {"retryable_error", "terminal_error"}
-            prior_attempts = 0 if previous is None else previous["attempt_count"]
-            attempt_count = prior_attempts + (1 if failed else 0)
-            first_failed_at = (
-                previous["first_failed_at"] if previous is not None else None
-            )
-            connection.execute(
-                """
-                INSERT INTO checkpoint_items(
-                    stage, item_key, ordinal, status, payload, error,
-                    attempt_count, first_failed_at, last_attempt_at,
-                    error_type, failure_category, updated_at
-                ) VALUES (
-                    ?, ?, ?, ?, ?, ?, ?,
-                    CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE ? END,
-                    CURRENT_TIMESTAMP, ?, ?, CURRENT_TIMESTAMP
-                )
-                ON CONFLICT(stage, item_key) DO UPDATE SET
-                    ordinal=excluded.ordinal,
-                    status=excluded.status,
-                    payload=excluded.payload,
-                    error=excluded.error,
-                    attempt_count=excluded.attempt_count,
-                    first_failed_at=COALESCE(
-                        checkpoint_items.first_failed_at,
-                        excluded.first_failed_at
-                    ),
-                    last_attempt_at=excluded.last_attempt_at,
-                    error_type=excluded.error_type,
-                    failure_category=excluded.failure_category,
-                    updated_at=CURRENT_TIMESTAMP
-                """,
-                (
-                    stage,
-                    key,
-                    ordinal,
-                    status,
-                    payload_json,
-                    error,
-                    attempt_count,
-                    failed,
-                    first_failed_at,
-                    error_type,
-                    failure_category,
-                ),
-            )
+            connection.execute("BEGIN IMMEDIATE")
+            self._put_row(connection, stage, key, ordinal, status,
+                          None if payload is None else self._json(payload), error, error_type, failure_category)
 
-    def get(self, stage: str, key: str) -> dict | None:
+    def prepare_block_format(self):
+        if self._inline_trace:
+            from .contracts import prepare_block_format
+            prepare_block_format(self.path.parent)
+            self._inline_trace = False
+
+    def put_conversion(self, key, ordinal, status, *, packages, fields, outcome=blocks.ABSENT,
+                       last_failure=blocks.ABSENT, provenance=blocks.ABSENT, error=None,
+                       error_type=None, failure_category=None):
+        if status not in CHECKPOINT_STATUSES:
+            raise ValueError(f"unsupported checkpoint status: {status!r}")
+        self.prepare_block_format()
+        if provenance is not blocks.ABSENT:
+            fields = {**fields, "provenance": provenance}
+        try:
+            with self._lock, self._connection() as db:
+                db.execute("BEGIN IMMEDIATE")
+                marker = blocks.write_conversion(db, packages=packages, fields=fields, outcome=outcome,
+                                                 last_failure=last_failure)
+                columns = {"error": error, "error_type": error_type, "failure_category": failure_category}
+                for name, value in columns.items():
+                    if isinstance(value, str) and len(value) > blocks.BLOCK_SIZE // 4:
+                        blocks.write_json(db, marker["attempt"], name, value)
+                        columns[name] = f"checkpoint:{marker['attempt']}/{name}"
+                        marker.setdefault("external_columns", []).append(name)
+                self._put_row(db, "metadata_conversion", key, ordinal, status, self._json(marker),
+                              **columns)
+            return marker["attempt"]
+        except (sqlite3.Error, ValueError, TypeError, OSError) as exc:
+            raise ConversionCheckpointError(f"Failed to checkpoint metadata conversion {key}: {exc}") from exc
+
+    @staticmethod
+    def _put_row(connection, stage, key, ordinal, status, payload_json, error, error_type, failure_category):
+        previous = connection.execute(
+            "SELECT attempt_count,first_failed_at FROM checkpoint_items WHERE stage=? AND item_key=?",
+            (stage, key),
+        ).fetchone()
+        if previous is not None:
+            connection.execute(
+                """INSERT INTO checkpoint_attempt_history(
+                       stage,item_key,ordinal,status,payload,error,attempt_count,first_failed_at,
+                       last_attempt_at,error_type,failure_category)
+                   SELECT stage,item_key,ordinal,status,payload,error,attempt_count,first_failed_at,
+                          last_attempt_at,error_type,failure_category FROM checkpoint_items
+                   WHERE stage=? AND item_key=?""", (stage, key))
+        failed = status in {"retryable_error", "terminal_error"}
+        prior_attempts = 0 if previous is None else previous["attempt_count"]
+        attempt_count = prior_attempts + (1 if failed else 0)
+        first_failed_at = (
+            previous["first_failed_at"] if previous is not None else None
+        )
+        connection.execute(
+            """
+            INSERT INTO checkpoint_items(
+                stage, item_key, ordinal, status, payload, error,
+                attempt_count, first_failed_at, last_attempt_at,
+                error_type, failure_category, updated_at
+            ) VALUES (
+                ?, ?, ?, ?, ?, ?, ?,
+                CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE ? END,
+                CURRENT_TIMESTAMP, ?, ?, CURRENT_TIMESTAMP
+            )
+            ON CONFLICT(stage, item_key) DO UPDATE SET
+                ordinal=excluded.ordinal,
+                status=excluded.status,
+                payload=excluded.payload,
+                error=excluded.error,
+                attempt_count=excluded.attempt_count,
+                first_failed_at=COALESCE(
+                    checkpoint_items.first_failed_at,
+                    excluded.first_failed_at
+                ),
+                last_attempt_at=excluded.last_attempt_at,
+                error_type=excluded.error_type,
+                failure_category=excluded.failure_category,
+                updated_at=CURRENT_TIMESTAMP
+            """,
+            (
+                stage,
+                key,
+                ordinal,
+                status,
+                payload_json,
+                error,
+                attempt_count,
+                failed,
+                first_failed_at,
+                error_type,
+                failure_category,
+            ),
+        )
+
+    def get(self, stage: str, key: str, *, summary=False) -> dict | None:
         with self._lock, self._connection() as connection:
             row = connection.execute(
                 """
@@ -563,9 +600,9 @@ class CheckpointStore:
                 """,
                 (stage, key),
             ).fetchone()
-        return None if row is None else self._item(row)
+            return None if row is None else self._item(row, connection, summary=summary)
 
-    def items(self, stage: str) -> list[dict]:
+    def items(self, stage: str, *, summary=False) -> list[dict]:
         with self._lock, self._connection() as connection:
             rows = connection.execute(
                 """
@@ -574,8 +611,8 @@ class CheckpointStore:
                 ORDER BY ordinal, item_key
                 """,
                 (stage,),
-            ).fetchall()
-        return [self._item(row) for row in rows]
+            )
+            return [self._item(row, connection, summary=summary) for row in rows]
 
     def has_retryable(self, stage: str | None = None) -> bool:
         query = "SELECT 1 FROM checkpoint_items WHERE status = 'retryable_error'"
@@ -605,15 +642,15 @@ class CheckpointStore:
     def has_actionable(self, stage: str | None = None) -> bool:
         """Return whether resume can automatically attempt pending or transient work."""
         return self._has_statuses({"pending", "retryable_error"}, stage) or (
-            stage in {None, 'metadata_conversion'} and any(retryable_provider_issues(i) and retry_at(i) <= time.time()
-            for i in self.items('metadata_conversion')))
+            stage in {None, 'metadata_conversion'} and any(has_provider_retry(i) and retry_at(i) <= time.time()
+            for i in self.items('metadata_conversion', summary=True)))
 
     def has_incomplete(self, stage: str | None = None) -> bool:
         """Return whether any automatic or explicitly retried work remains."""
         return self._has_statuses(
             {"pending", "retryable_error", "terminal_error"}, stage
-        ) or (stage in {None, 'metadata_conversion'} and any(retryable_provider_issues(i)
-            for i in self.items('metadata_conversion')))
+        ) or (stage in {None, 'metadata_conversion'} and any(has_provider_retry(i)
+            for i in self.items('metadata_conversion', summary=True)))
 
     def has_retryable_boundary(self, boundary: str) -> bool:
         stages = [
@@ -652,37 +689,37 @@ class CheckpointStore:
                 WHERE status IN ('pending', 'retryable_error', 'terminal_error') OR stage IN ('metadata_conversion', 'harmonization')
                 ORDER BY stage, ordinal, item_key
                 """
-            ).fetchall()
-        for row in rows:
-            item = self._item(row)
-            issues = retryable_provider_issues(item) if item['stage'] == 'metadata_conversion' else []
-            if item['status'] not in {'pending', 'retryable_error', 'terminal_error'} and not issues and not degraded_harmonization_errors(item):
-                continue
-            stage_report = report["stages"].setdefault(
-                item["stage"], {"counts": {}, "automatic": [], "manual": []}
             )
-            status = item["status"]
-            stage_report["counts"][status] = stage_report["counts"].get(status, 0) + 1
-            detail = {
-                key: item[key]
-                for key in (
-                    "key", "status", "attempt_count", "error",
-                    "error_type", "failure_category",
+            for row in rows:
+                item = self._item(row, connection, summary=True, report=True)
+                issues = retryable_provider_issues(item) if item['stage'] == 'metadata_conversion' else []
+                if item['status'] not in {'pending', 'retryable_error', 'terminal_error'} and not issues and not degraded_harmonization_errors(item):
+                    continue
+                stage_report = report["stages"].setdefault(
+                    item["stage"], {"counts": {}, "automatic": [], "manual": []}
                 )
-            }
-            if degraded_harmonization_errors(item):
-                detail["errors"] = [error.to_dict() for error in degraded_harmonization_errors(item)]
-            retained_conversion = item["stage"] == "metadata_conversion" and bool((item.get("payload") or {}).get("packages")) and item.get("error_type") != "ManualRetry"
-            if issues:
-                detail['provider_issues'] = issues
-                detail['next_retry_at'] = retry_at(item) or None
-                detail['deferred'] = retry_at(item) > time.time()
-            if issues or (status in automatic_statuses and not retained_conversion):
-                stage_report["automatic"].append(detail)
-                report["automatic_retry_count"] += 1
-            else:
-                stage_report["manual"].append(detail)
-                report["manual_retry_count"] += 1
+                status = item["status"]
+                stage_report["counts"][status] = stage_report["counts"].get(status, 0) + 1
+                detail = {
+                    key: item[key]
+                    for key in (
+                        "key", "status", "attempt_count", "error",
+                        "error_type", "failure_category",
+                    )
+                }
+                if degraded_harmonization_errors(item):
+                    detail["errors"] = [error.to_dict() for error in degraded_harmonization_errors(item)]
+                retained_conversion = item["stage"] == "metadata_conversion" and has_packages(item) and item.get("error_type") != "ManualRetry"
+                if issues:
+                    detail['provider_issues'] = issues
+                    detail['next_retry_at'] = retry_at(item) or None
+                    detail['deferred'] = retry_at(item) > time.time()
+                if issues or (status in automatic_statuses and not retained_conversion):
+                    stage_report["automatic"].append(detail)
+                    report["automatic_retry_count"] += 1
+                else:
+                    stage_report["manual"].append(detail)
+                    report["manual_retry_count"] += 1
         report["requires_retry"] = bool(
             report["automatic_retry_count"] or report["manual_retry_count"]
         )
@@ -697,8 +734,8 @@ class CheckpointStore:
                 ORDER BY history_id
                 """,
                 (stage, key),
-            ).fetchall()
-        return [self._item(row) for row in rows]
+            )
+            return [self._item(row, connection) for row in rows]
 
     def request_retries(
         self,
@@ -712,14 +749,14 @@ class CheckpointStore:
         for stage in stages:
             if stage not in STAGE_POLICIES:
                 raise ValueError(f"unknown checkpoint stage: {stage!r}")
-            for item in self.items(stage):
+            for item in self.items(stage, summary=True):
                 if item["status"] == "terminal_error":
                     selected[(stage, item["key"])] = item
         for stage, keys in (items or {}).items():
             if stage not in STAGE_POLICIES:
                 raise ValueError(f"unknown checkpoint stage: {stage!r}")
             for key in keys:
-                item = self.get(stage, key)
+                item = self.get(stage, key, summary=True)
                 if item is None:
                     raise ValueError(
                         f"checkpoint item was not found: {stage}:{key}"
@@ -930,6 +967,15 @@ class CheckpointStore:
                         "stage = ? AND item_key IN "
                         "(SELECT item_key FROM selected_archive_keys)"
                     )
+                if normalized_stage == "metadata_conversion":
+                    blocks.create_tables(connection, schema="checkpoint_archive")
+                    for (attempt,) in connection.execute(
+                        f"SELECT DISTINCT json_extract(payload, '$.attempt') FROM checkpoint_items WHERE {selection_sql} "
+                        "AND json_extract(payload,'$._storage')=?", (normalized_stage, blocks.FORMAT)
+                    ):
+                        for table in ("checkpoint_blocks", "checkpoint_streams"):
+                            connection.execute(f"INSERT OR IGNORE INTO checkpoint_archive.{table} "
+                                               f"SELECT * FROM main.{table} WHERE attempt=?", (attempt,))
                 source_count = int(connection.execute(
                     f"SELECT COUNT(*) FROM checkpoint_items WHERE {selection_sql}",
                     (normalized_stage,),
@@ -1109,14 +1155,15 @@ class CheckpointStore:
             yield
 
     @staticmethod
-    def _item(row: sqlite3.Row) -> dict:
-        payload = row["payload"]
-        return {
+    def _item(row, connection, *, summary=False, report=False) -> dict:
+        raw = row["payload"]
+        payload = json.loads(raw) if raw is not None else None
+        item = {
             "stage": row["stage"],
             "key": row["item_key"],
             "ordinal": row["ordinal"],
             "status": row["status"],
-            "payload": None if payload is None else json.loads(payload),
+            "payload": payload,
             "error": row["error"],
             "attempt_count": row["attempt_count"],
             "first_failed_at": row["first_failed_at"],
@@ -1124,6 +1171,37 @@ class CheckpointStore:
             "error_type": row["error_type"],
             "failure_category": row["failure_category"],
         }
+        return CheckpointStore.decode_metadata_item(item, connection, raw, summary=summary, report=report)
+
+    @staticmethod
+    def decode_metadata_item(item, connection, raw, *, summary=False, report=False):
+        payload = item["payload"]
+        if item["stage"] != "metadata_conversion" or not isinstance(payload, dict):
+            return item
+        if blocks.is_marker(payload):
+            attempt = payload["attempt"]
+            item["storage_attempt"] = attempt
+            for name in payload.get("external_columns", []):
+                if item.get(name) == f"checkpoint:{attempt}/{name}" and (report or not summary):
+                    item[name] = blocks.read_json(connection, attempt, name)
+            if not summary:
+                item["payload"] = blocks.read_conversion(connection, attempt)
+                return item
+            item.update(package_count=payload["package_count"], has_provider_retry=payload["has_provider_retry"],
+                        retry_at=payload["retry_at"])
+            item["payload"] = {"input_hash": payload["input_hash"], "outcome": {"completeness": payload["completeness"]}}
+            if report and has_provider_retry(item):
+                item["provider_issues"] = blocks.read_json(connection, attempt, "issues")
+        elif summary:
+            issues = retryable_provider_issues(item)
+            item.update(package_count=len(payload.get("packages") or ()), has_provider_retry=bool(issues),
+                        retry_at=retry_at(item), legacy_version=payload.get("attempt_id") or
+                        hashlib.sha256(raw.encode()).hexdigest())
+            if report:
+                item["provider_issues"] = issues
+            item["payload"] = {"input_hash": payload.get("input_hash"),
+                               "outcome": {"completeness": (payload.get("outcome") or {}).get("completeness")}}
+        return item
 
 
 def is_retryable_error(error: Exception) -> bool:

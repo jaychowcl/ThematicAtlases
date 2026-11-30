@@ -30,18 +30,34 @@ def provider_issues(payload):
 def retryable_provider_issues(item):
     if not item or item.get('status') in {'terminal_error', 'no_data'}:
         return []
+    if "provider_issues" in item:
+        return item["provider_issues"]
     return [issue for issue in provider_issues(item.get('payload') or {})
             if issue.get('reason') in {'provider_response_invalid', 'provider_transport_failure', 'provider_http_failure'}
             and issue['error'].get('retry_category') == 'retryable']
 
 
+def has_packages(item):
+    return bool(item and (item.get("package_count") if "package_count" in item else (item.get("payload") or {}).get("packages")))
+
+
+def has_provider_retry(item):
+    if item and "has_provider_retry" in item:
+        return item["status"] not in {"terminal_error", "no_data"} and item["has_provider_retry"]
+    return bool(retryable_provider_issues(item))
+
+
 def retry_at(item):
+    if item and "retry_at" in item:
+        return item["retry_at"]
     payload = (item or {}).get('payload') or {}
     values = [payload.get('next_retry_at'), *[i.get('retry_at') for i in retryable_provider_issues(item)]]
     return max((v for v in values if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)), default=0)
 
 
 def _version(item):
+    if item.get('storage_attempt') or item.get('legacy_version'):
+        return item.get('storage_attempt') or item['legacy_version']
     return hashlib.sha256(json.dumps(item.get('payload'), sort_keys=True).encode()).hexdigest()
 
 
@@ -54,7 +70,7 @@ class RetryScope:
     def allows(self, key, saved):
         return (key not in self.attempted and key in self.selected
                 and self.selected[key] == _version(saved)
-                and bool(retryable_provider_issues(saved)) and retry_at(saved) <= time.time())
+                and has_provider_retry(saved) and retry_at(saved) <= time.time())
 
     def stale(self, key, saved):
         return key in self.selected and self.selected[key] != _version(saved)
@@ -68,7 +84,7 @@ def current_retry_scope(store):
 @contextmanager
 def metadata_retry_scope(store):
     scope = RetryScope(str(store.path), {item['key']: _version(item)
-        for item in store.items('metadata_conversion') if retryable_provider_issues(item)})
+        for item in store.items('metadata_conversion', summary=True) if has_provider_retry(item)})
     token = _active.set(scope)
     try:
         yield scope
@@ -93,8 +109,8 @@ def metadata_work_state(saved, *, compatible, key=None, scope=None, allow_provid
         return 'terminal_error'
     if saved.get('error_type') == 'ManualRetry':
         return 'manual_retry'
-    if (scope and scope.allows(key, saved)) or (scope is None and allow_provider_recovery and retryable_provider_issues(saved)):
+    if (scope and scope.allows(key, saved)) or (scope is None and allow_provider_recovery and has_provider_retry(saved)):
         return 'provider_recovery'
-    if saved.get('status') in {'available', 'no_data'} or (saved.get('payload') or {}).get('packages'):
+    if saved.get('status') in {'available', 'no_data'} or has_packages(saved):
         return 'reused'
     return 'pending'

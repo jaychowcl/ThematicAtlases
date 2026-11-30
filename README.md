@@ -260,7 +260,7 @@ It additionally supports:
 | `--query-generator`, `--no-query-generator` | Enable or disable theme-derived query generation. Enabled by default for creation. Disabling it requires at least one nonblank `--query` or query-file entry. |
 | `--thematic-review`, `--no-thematic-review` | Enable or disable publication thematic review. Enabled by default. Disabling it is incompatible with a non-`none` review filter or `--review-before-metadata`. |
 | `--prune-accessions` | Explicitly apply grounded accession-level exclusions returned by thematic review. Destructive pruning is disabled by default. |
-| `--dev-trace` | Write a manifest, SQLite checkpoints, final atlas and lightweight reports using workflow contract 2.0. |
+| `--dev-trace` | Write a manifest, SQLite checkpoints, final atlas and lightweight reports using workflow contract 2.1. |
 | `--debug-snapshots` | Also write intermediate JSON views; default off. Resume uses SQLite. |
 | `--dev-out-dir PATH` | Trace root used with `--dev-trace`; default `.dev`. |
 | `--harmonization-details-out PATH` | Write per-accession harmonization status, targets, workflow, controls, execution identity, paths, and errors. |
@@ -282,7 +282,7 @@ thematic-atlas harmonize-datasets \
 | `--harmonization-details-out PATH` | Optional details sidecar. |
 | `--review-decisions-file PATH` | Optional validated prune-only review-decision JSON. Only the matching MINiML source fingerprint is rerun. |
 
-New traces use [workflow checkpoint contract 2.0](docs/codebase.md#workflow-checkpoints-v2).
+New traces use [workflow checkpoint contract 2.1](docs/codebase.md#workflow-checkpoints-v2).
 GEO and ArrayExpress call MSC `Converter.convert()` with standard enrichment and
 related-study expansion. Valid partial results are retained; retry a study explicitly
 with `--retry-item metadata_conversion:geo:GSE123` (or `arrayexpress:E-MTAB-123`).

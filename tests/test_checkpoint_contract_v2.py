@@ -19,7 +19,7 @@ def test_legacy_trace_is_rejected_before_any_write(tmp_path):
 
 def test_new_trace_has_contract_and_optional_debug_snapshots(tmp_path):
     trace = DevTraceWriter(str(tmp_path), 'new', {})
-    assert json.loads((trace.directory / '00_run_manifest.json').read_text())['workflow_checkpoint_contract'] == '2.0'
+    assert json.loads((trace.directory / '00_run_manifest.json').read_text())['workflow_checkpoint_contract'] == '2.1'
     trace.write('01_collected_accessions.json', [{'datalink_id': 'GSE1'}])
     assert not (trace.directory / '01_collected_accessions.json').exists()
     debug = DevTraceWriter(str(tmp_path), 'debug', {'debug_snapshots': True})

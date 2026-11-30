@@ -4,7 +4,7 @@ from ThematicAtlases.pipeline import AtlasStagePause, validate_stop_after
 from ThematicAtlases.trace import DevTraceWriter
 from ThematicAtlases.runtime.contracts import validate_trace
 from ThematicAtlases.runtime.views import CheckpointViews
-from ThematicAtlases.runtime.metadata_recovery import metadata_retry_scope, retryable_provider_issues
+from ThematicAtlases.runtime.metadata_recovery import metadata_retry_scope, has_provider_retry
 
 
 class ResumeAtlasWorkflow:
@@ -36,7 +36,10 @@ class ResumeAtlasWorkflow:
             trace.write('00_run_manifest.json', manifest)
         store.request_retries(stages=retry_stages or (), items=retry_items,
                               degraded_stages=retry_degraded_stages or ())
-        provider_retries = [i['key'] for i in store.items('metadata_conversion') if retryable_provider_issues(i)]
+        if manifest.get("workflow_checkpoint_contract") == "2.0":
+            store.prepare_block_format()
+            manifest = validate_trace(directory)
+        provider_retries = [i['key'] for i in store.items('metadata_conversion', summary=True) if has_provider_retry(i)]
         if not any((retry_stages, retry_items, retry_degraded_stages, review_decisions, provider_retries)):
             paused = context._already_completed_pause(trace, stop_after)
             if paused is not None:

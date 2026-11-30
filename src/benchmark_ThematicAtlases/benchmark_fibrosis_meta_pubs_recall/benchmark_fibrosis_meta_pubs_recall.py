@@ -76,7 +76,7 @@ def _load_trace(directory: Path) -> tuple[dict, dict]:
     if not directory.is_dir():
         raise ValueError(f"trace directory does not exist or is not a directory: {directory}")
     manifest_path = directory / "00_run_manifest.json"
-    if manifest_path.is_file() and json.loads(manifest_path.read_text()).get("workflow_checkpoint_contract") == "2.0":
+    if manifest_path.is_file() and json.loads(manifest_path.read_text()).get("workflow_checkpoint_contract") in {"2.0", "2.1"}:
         from ThematicAtlases.runtime.views import CheckpointViews
         views = CheckpointViews.from_directory(directory)
         return views.review(), {"kind":"dev_trace", "artifact":str(directory / "atlas_run.sqlite3"),

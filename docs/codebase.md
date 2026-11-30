@@ -12,7 +12,7 @@ implemented package. It is evidence-backed by the production modules, package
 metadata, supported interfaces, and tests in this repository.
 
 <a id="workflow-checkpoints-v2"></a>
-## Workflow checkpoint contract 2.0
+## Workflow checkpoint contract 2.1
 
 This is the current recovery contract for **new runs**. It is independent of
 Atlas document schema 1.0, MSC MINiML schema 3.0, and the existing SQLite table
@@ -28,11 +28,11 @@ read-only discovery, metadata, review and harmonization projections;
 calls a provider or a model. A read-only SQLite open may create SQLite-managed
 WAL/SHM bookkeeping files; it never changes checkpoint data.
 
-`runtime/contracts.py::validate_trace` requires the manifest marker
-`workflow_checkpoint_contract: "2.0"` before any writable trace open. Legacy
-traces receive a migration-required error; they are neither upgraded nor modified.
-The old graph-only migration command is disabled because it cannot produce this
-new contract. Dependency acceptance promotion and trace migration are separate work.
+`runtime/contracts.py::validate_trace` admits workflow formats 2.0 and 2.1.
+New traces use 2.1. Before a resumed writer publishes block storage in a 2.0
+trace, it takes the exclusive workflow lock and advances the ledger and
+manifest. Existing inline rows remain readable alongside new attempts.
+Traces predating 2.0 require migration.
 
 ### Completed-work sequence
 
@@ -93,6 +93,17 @@ remain MSC-owned. Raw source, pre-canonical, validation and identifier-enrichmen
 substage recovery is removed from TA production traces; benchmark-only raw evidence
 utilities remain separate.
 
+The metadata writer passes packages, MSC receipts and discovery provenance
+separately. Within one SQLite transaction it stores each package and the
+receipt layout in streams, interns diagnostic content by SHA-256, and writes
+ordered 64-bit references for the conversion and each dataset history. Every
+stream uses blocks of at most 4,194,304 uncompressed bytes. A block uses zlib
+only when compression saves space. Readers verify the sequence, lengths and
+SHA-256 of blocks and streams. The current checkpoint, historical attempts and
+normalized ledger rows hold small attempt references. Status selects read retry
+eligibility and cooldown from that summary. A failed write rolls back all new
+blocks and preserves the previous accession status and attempt.
+
 Complete and valid-partial packages are reusable. Partial metadata reaches review
 and harmonization and makes the run partial. Unresolved structured provider
 failures are automatically selected on resume; other partials require explicit
@@ -126,8 +137,9 @@ passing a root named `runs` is equally valid.
 ### Pre-filter review snapshots
 
 The base filterer captures accession records while it builds the normal publication
-review contexts. The review roster stores ordered, compressed accession records and
-ordered publication references in the run database. Source text stays in its
+review contexts. The review roster points to immutable conversion attempts and records snapshot-specific
+fields and publication metadata in bounded blocks. Cases supplied by external
+collectors use bounded accession records. Export can also read older inline rosters. Source text stays in its
 publication-text checkpoint. The review stage binds the expected input hash to each
 reference before reviewing papers. New model decisions and compatible supplied
 decisions both commit with a source reference and disposition. An explicitly supplied
@@ -147,6 +159,12 @@ only decisions matching the current inputs. `finished` includes all attempted
 papers, including provider failures. Retryable failures remain eligible on resume.
 Choose an output outside the managed trace and atlas artifacts. Older traces
 without a current review roster format receive a diagnostic.
+
+The storage regressions in `tests/test_conversion_blocks.py` cover deduplication,
+replacement, rollback, integrity and review export. Set `TA_LARGE_CHECKPOINT=1`
+for the single-stream test above 2 GiB. Set `TA_REAL_CHECKPOINT` to a quiescent
+fibrosis trace database containing the original inline `geo:GSE100911` row to
+repeat the reduced-limit round trip.
 
 ### Commands and tests
 
@@ -1195,7 +1213,7 @@ trace admission -> explicit retries -> reconstructed discovery
 
 #### Numbered stages
 
-1. Validate workflow contract 2.0 before writable open: `validate_trace(path)`.
+1. Validate the workflow checkpoint format before writable open: `validate_trace(path)`.
 2. Validate and archive explicit retry selections: `store.request_retries(...)`.
 3. Rebuild completed discovery and re-enter shared stages: `CheckpointViews + collect`.
 4. Reuse complete/partial conversions and valid review decisions: `input_hash == saved_hash`.
@@ -1204,7 +1222,7 @@ trace admission -> explicit retries -> reconstructed discovery
 
 The same saved outcomes feed workers, independent continuations, metadata forks
 and trace-reading benchmarks. The two text pause names are aliases. No intermediate
-JSON is needed. See [contract 2.0](#workflow-checkpoints-v2) for branches, item status,
+JSON is needed. See [contract 2.1](#workflow-checkpoints-v2) for branches, item status,
 explicit partial retries, resource limits and legacy rejection.
 
 #### Pseudocode
@@ -2548,7 +2566,7 @@ does not trigger automatic resume retries; a separate retryable BioSamples/provi
 issue does. Manual retry remains available, and failed retries preserve usable
 metadata. Existing input hashes and historical checkpoint identity rules are
 unchanged; MSC's changed source hash naturally identifies the new conversion code.
-See [contract 2.0](#workflow-checkpoints-v2) for statuses, retries and compatibility.
+See [contract 2.1](#workflow-checkpoints-v2) for statuses, retries and compatibility.
 
 <a id="geo-wrapper"></a>
 ### GEO Wrapper
@@ -2562,7 +2580,7 @@ the default uses MSC standard enrichment and related-study expansion.
 
 The only GEO metadata recovery boundaries are remote `geo_resolution` and whole
 `metadata_conversion[geo:GSE...]`. No raw-source, parsing, validation or identifier
-repair checkpoint is resumed. See [contract 2.0](#workflow-checkpoints-v2).
+repair checkpoint is resumed. See [contract 2.1](#workflow-checkpoints-v2).
 
 <a id="cli-atlas"></a>
 ## CLI Atlas

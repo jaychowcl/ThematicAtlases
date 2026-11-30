@@ -1,6 +1,9 @@
 """Deterministic projections of completed work; no provider or model calls."""
 from copy import deepcopy
 import json
+import sqlite3
+from contextlib import closing
+from .checkpoint import CheckpointStore
 import hashlib
 from pathlib import Path
 from ThematicAtlases.runtime.contracts import validate_trace
@@ -21,17 +24,24 @@ class SnapshotStore:
     """Read-only checkpoint interface backed by a consistent SQLite transaction."""
     def __init__(self, directory):
         self.path = Path(directory) / 'atlas_run.sqlite3'
-        snapshot = read_checkpoint_snapshot(directory, stages=STAGES)
+        snapshot = read_checkpoint_snapshot(directory, stages=STAGES, storage_refs=True)
         self._meta = {k: json.loads(v) for k, v in snapshot.metadata.items()}
-        self._items = tuple({**r, 'key': r['item_key'],
-                             'payload': json.loads(r['payload']) if r['payload'] else None}
-                            for r in snapshot.items)
+        self._items = {(r['stage'], r['item_key']): r for r in snapshot.items}
 
-    def items(self, stage):
-        return deepcopy([r for r in self._items if r['stage'] == stage])
+    def _read(self, row, db, summary):
+        raw = row['payload']
+        item = {**row, 'key': row['item_key'], 'payload': json.loads(raw) if raw else None}
+        return CheckpointStore.decode_metadata_item(item, db, raw, summary=summary)
 
-    def get(self, stage, key):
-        return next((r for r in self.items(stage) if r['key'] == key), None)
+    def items(self, stage, *, summary=False):
+        with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            return [self._read(row, db, summary) for (s, _), row in self._items.items() if s == stage]
+
+    def get(self, stage, key, *, summary=False):
+        row = self._items.get((stage, key))
+        if row is not None:
+            with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                return self._read(row, db, summary)
 
     def get_meta(self, key, default=None):
         return deepcopy(self._meta.get(key, default))

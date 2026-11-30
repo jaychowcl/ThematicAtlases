@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager, ExitStack
+from ThematicAtlases.runtime.checkpoint import ConversionCheckpointError
 from ThematicAtlases.runtime.metadata_recovery import metadata_work_state, metadata_retry_scope, current_retry_scope, METADATA_ACTIONABLE
 import fcntl
 import hashlib
@@ -257,10 +258,6 @@ class TraceStageWorker:
         for accession in scanned_accessions:
             if self._cancelled():
                 break
-            checkpoint = store.get(
-                self._metadata_stage(accession),
-                self._metadata_key(accession),
-            )
             state = self._metadata_accession_state(collector, accession, store)
             if state == 'cooldown':
                 cooldown_deferred += 1
@@ -299,7 +296,7 @@ class TraceStageWorker:
                     deferred += 1
             except (CheckpointItemLockTimeout, TimeoutError):
                 deferred += 1
-            except SourceEvidenceCompatibilityError:
+            except (SourceEvidenceCompatibilityError, ConversionCheckpointError):
                 raise
             except Exception:
                 deferred += 1
@@ -328,7 +325,17 @@ class TraceStageWorker:
 
     def _metadata_accession_state(self, collector, accession, store):
         key = self._metadata_key(accession)
-        saved = store.get(self._metadata_stage(accession), key)
+        stage = self._metadata_stage(accession)
+        saved = store.get(stage, key, summary=True)
+        if stage == "metadata_conversion" and hasattr(collector, "metadata_handler"):
+            repository = collector.metadata_repository(accession, self._manifest_repositories(store.path.parent))
+            if repository:
+                handler = collector.metadata_handler(repository)
+                conversion = getattr(handler, "_conversion", None)
+                if conversion is not None:
+                    compatible = bool(saved and (saved.get("payload") or {}).get("input_hash") == conversion.input_hash)
+                    return metadata_work_state(saved, compatible=compatible, key=key,
+                                               scope=current_retry_scope(store), allow_provider_recovery=True)
         available = getattr(collector, 'available_accession_metadata', None)
         compatible = True
         if callable(available):
@@ -354,7 +361,7 @@ class TraceStageWorker:
                 break
             checkpoint = store.get(
                 self._metadata_stage(accession),
-                self._metadata_key(accession),
+                self._metadata_key(accession), summary=True,
             )
             prioritized.append(
                 (
@@ -821,6 +828,8 @@ def stage_worker_locks(trace_dir: str | Path, stage: str):
     directory = Path(trace_dir)
     with ExitStack() as stack:
         try:
+            from ThematicAtlases.runtime.contracts import prepare_block_format
+            prepare_block_format(directory)
             stack.enter_context(
                 workflow_activity_lock(
                     directory.parent,

@@ -10,6 +10,7 @@ import sqlite3
 import threading
 from typing import Any, Iterator, Mapping
 
+from . import conversion_blocks as blocks
 from ThematicAtlases.operational_events import OperationalEventEmitter, redact
 
 
@@ -320,6 +321,22 @@ class AtlasRunStore:
             )
             return int(cursor.lastrowid)
 
+    @staticmethod
+    def _logical_rows(db, rows):
+        for row in rows:
+            result = dict(row)
+            raw = result.get("payload_json")
+            if raw and '"_storage"' in raw[:80]:
+                marker = json.loads(raw)
+                if blocks.is_marker(marker):
+                    for name in marker.get("external_columns", []):
+                        column = {"error": "error_summary", "failure_category": "retry_classification"}.get(name, name)
+                        if result.get(column) == f"checkpoint:{marker['attempt']}/{name}":
+                            result[column] = blocks.read_json(db, marker["attempt"], name)
+                    result["payload_json"] = json.dumps(blocks.read_conversion(db, marker["attempt"]),
+                                                         sort_keys=True, separators=(",", ":"))
+            yield result
+
     def work_items(self, run_id: str, stage: str) -> list[dict[str, Any]]:
         with self._connection() as connection:
             rows = connection.execute(
@@ -330,7 +347,7 @@ class AtlasRunStore:
                 """,
                 (run_id, stage),
             ).fetchall()
-        return [dict(row) for row in rows]
+            return list(self._logical_rows(connection, rows))
 
     def record_attempt(
         self,
@@ -374,7 +391,7 @@ class AtlasRunStore:
                 "SELECT * FROM attempts WHERE work_item_id=? ORDER BY attempt_number",
                 (work_item_id,),
             ).fetchall()
-        return [dict(row) for row in rows]
+            return list(self._logical_rows(connection, rows))
 
     def record_event(
         self,
