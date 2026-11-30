@@ -39,3 +39,25 @@ def test_review_checkpoint_references_text_and_reuses_decision(tmp_path):
     arguments['publication_texts']['1']['text'] = 'Changed full text.'
     owner.review_publication_texts(**arguments)
     assert reviewer.calls == 2
+
+
+def test_cached_bioc_remains_readable_after_switching_retrieval_policy(tmp_path):
+    from ThematicAtlases.filterer.filterer import AtlasFilterer
+
+    store = CheckpointStore(tmp_path / "state.sqlite")
+    publication = {"source": "MED", "epmc_id": "123", "pmid": "123", "text_source": "ncbiBioC",
+                   "full_text_status": "available", "text": "Data deposited in GSE12345."}
+    payload = {"publication": publication, "extraction_enabled": True, "extraction_complete": True,
+               "pmc_text_policy": 1, "contract_version": 4, "records": []}
+    store.put("publication_text", "MED:123", 1, "available", payload=payload)
+    wrapper = EuropePMCWrapper()
+    [saved] = wrapper.collect_publication_texts([{"source": "MED", "epmc_id": "123"}], checkpoint_store=store)
+    [accession] = wrapper.accessions_from_fulltexts([saved])
+    assert accession["datalink_id"] == "GSE12345"
+    assert accession["discovery_sources"] == ["fulltext_regex"]
+    filterer = AtlasFilterer()
+    ref = filterer.publication_text_ref(publication)
+    prior = {ref: {"text": "Old abstract.", "text_source": "abstractText", "agentic_curator": {}}}
+    texts = filterer.collect_publication_texts([{"publications": [publication]}], prior, store)
+    assert texts[ref] == {"text": "Data deposited in GSE12345.", "text_source": "ncbiBioC",
+                          "full_text_status": "available", "checkpoint_key": "MED:123"}

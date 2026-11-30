@@ -42,12 +42,19 @@ class PublicationTextStage:
 
         for record in jsons:
             for publication in record.get(PUBLICATIONS, []):
-                if checkpoint_store is not None:
-                    saved = checkpoint_store.get("publication_text", f"{publication.get('source', '')}:{publication.get('epmc_id', '')}")
-                    if saved and saved["status"] in {"available", "no_data", "terminal_error"}:
-                        saved_publication = (saved.get("payload") or {}).get("publication", {})
-                        publication = {**publication, **{key: saved_publication[key] for key in ("text", "text_source", "full_text_status") if key in saved_publication}}
                 publication_ref = stage_owner.publication_text_ref(publication=publication)
+                if checkpoint_store is not None:
+                    key = f"{publication.get('source', '')}:{publication.get('epmc_id', '')}"
+                    saved = checkpoint_store.get("publication_text", key)
+                    payload = (saved or {}).get("payload") or {}
+                    if saved and (saved["status"] in {"available", "no_data", "terminal_error"} or payload.get("pmc_text_policy")):
+                        current = {name: payload["publication"][name] for name in ("text", "text_source", "full_text_status")
+                                   if name in (payload.get("publication") or {})}
+                        publication = {**publication, **current}
+                        if payload.get("pmc_text_policy") and publication_ref in publication_texts:
+                            prior = publication_texts[publication_ref]
+                            retained = prior if prior.get("text") == current.get("text") else {}
+                            publication_texts[publication_ref] = {**retained, **current, "checkpoint_key": key}
 
                 if publication_ref in publication_texts:
                     continue

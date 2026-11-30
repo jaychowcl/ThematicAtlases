@@ -162,6 +162,7 @@ class EuropePMCWrapper:
             if publication.get("full_text_status") == "available" and text_source in {
                 "fullTextXML",
                 "preprintJATSXML",
+                "ncbiBioC",
             }:
                 discovery_source = "fulltext_regex"
             elif text_source == "abstractText":
