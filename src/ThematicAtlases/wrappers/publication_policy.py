@@ -3,6 +3,11 @@
 from __future__ import annotations
 
 
+def access_flag(value):
+    flag = str(value or "").strip().upper()
+    return flag if flag in {"Y", "N"} else ""
+
+
 class PublicationRecordPolicy:
     """Normalize and merge publication/accession records without performing I/O."""
 
@@ -260,6 +265,7 @@ class PublicationRecordPolicy:
             "source": hit.get("source", ""),
             "pmid": hit.get("pmid", ""),
             "pmcid": hit.get("pmcid", ""),
+            **({"isOpenAccess": flag} if (flag := access_flag(hit.get("isOpenAccess"))) else {}),
             "doi": hit.get("doi", ""),
             "title": hit.get("title", ""),
             "authorString": hit.get("authorString", ""),
@@ -291,6 +297,7 @@ class PublicationRecordPolicy:
                         "source": publication.get("source", ""),
                         "pmid": publication.get("pmid", ""),
                         "pmcid": publication.get("pmcid", ""),
+                        **({"isOpenAccess": flag} if (flag := access_flag(publication.get("isOpenAccess"))) else {}),
                         "doi": publication.get("doi", ""),
                         "title": publication.get("title", ""),
                         "abstractText": publication.get("abstractText", ""),
@@ -313,6 +320,7 @@ class PublicationRecordPolicy:
             "source": datalink.get("source", ""),
             "pmid": datalink.get("pmid", ""),
             "pmcid": datalink.get("pmcid", ""),
+            **({"isOpenAccess": flag} if (flag := access_flag(datalink.get("isOpenAccess"))) else {}),
             "doi": datalink.get("doi", ""),
             "title": datalink.get("title", ""),
             "abstractText": datalink.get("abstractText", ""),

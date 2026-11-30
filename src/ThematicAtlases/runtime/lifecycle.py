@@ -21,6 +21,7 @@ from ThematicAtlases.unsupported_accessions import (
     build_unsupported_accessions_report,
 )
 from ThematicAtlases.wrappers.epmc import PUBLICATION_TEXT_CONTRACT_VERSION
+from ThematicAtlases.integrations.pmc_text import legacy_xml_failure
 
 
 def resolve_resume_run_directory(
@@ -244,7 +245,13 @@ class AtlasRunLifecycle:
             )
         for item in checkpoint_store.items("publication_text"):
             payload = item.get("payload") or {}
-            publication = payload.get("publication") or {}
+            if item["status"] == "terminal_error" and (failure := legacy_xml_failure(item)):
+                checkpoint_store.put(
+                    "publication_text", item["key"], item["ordinal"], "retryable_error",
+                    payload={**payload, "legacy_xml_failure": failure},
+                    error=item["error"], error_type=item["error_type"], failure_category=item["failure_category"],
+                )
+                continue
             if (
                 payload.get("contract_version") == PUBLICATION_TEXT_CONTRACT_VERSION
             ):

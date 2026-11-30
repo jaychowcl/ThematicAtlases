@@ -609,13 +609,15 @@ Summaries preserve the legacy selected/completed/deferred keys and add scanned,
 actionable, claimed, reused, prerequisite/cooldown deferred, remaining,
 provider-attempt, retry, rate-wait, and interruption fields.
 Metadata counters include nested MSC GEO download and PubMed/SRA/ENA enrichment
-attempts and count each cumulative requester delta once. Europe PMC
-fullTextXML 404 responses retain abstract fallback text but are terminal
-authoritative unavailability, so they cannot consume later worker limits.
+attempts and count each cumulative requester delta once. Publication discovery
+keeps every paper. Europe PMC open-access articles use XML with an identity-checked
+NCBI BioC fallback. Confirmed non-open-access papers keep their abstracts and
+dataset links. Older checkpoints look up missing access flags in batches of 160.
+[Publication text retrieval and coverage](docs/codebase.md#type-europe-pmc-wrapper)
 
 All HTTP clients share MSC's per-user, cross-process `HostRequestGate` for every
-actual attempt and redirect. NCBI and Europe PMC starts are spaced by 0.5
-seconds; bioRxiv/medRxiv, GEO FTP, ENA, and BioStudies use one second. Numeric
+actual attempt and redirect. NCBI E-utilities and Europe PMC starts are spaced by 0.5
+seconds. BioC permits one transfer at a time and one start per second. bioRxiv/medRxiv, GEO FTP, ENA, and BioStudies use one second. Numeric
 or HTTP-date `Retry-After` cooldowns persist across processes. Cooldowns beyond
 the inline worker budget become retryable checkpoints with `next_retry_at`
 instead of long sleeps. Transport errors, 403/429, and 5xx responses use bounded

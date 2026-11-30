@@ -210,7 +210,7 @@ def test_public_amend_resume_searches_active_queries_and_reuses_complete_pages(t
         ids = {'one': ['1', '2', '3'], 'two': ['4', '5']}[query]
         selected = ids[:2] if cursor == '*' else ids[2:]
         return {'hitCount': len(ids), 'nextCursorMark': 'next' if len(ids) > 2 and cursor == '*' else None,
-            'resultList': {'result': [{'id': i, 'source': 'MED', 'pmid': i, 'pmcid': 'PMC'+i, 'title': 'Fibrosis', 'abstractText': 'GSE1'} for i in selected]}}
+            'resultList': {'result': [{'id': i, 'source': 'MED', 'pmid': i, 'pmcid': 'PMC'+i, 'isOpenAccess': 'Y', 'title': 'Fibrosis', 'abstractText': 'GSE1'} for i in selected]}}
     epmc._search = search
     atlas.create_atlas(query=['one'], max_publications_per_query=[1], theme='fibrosis', generate_queries=False,
                       dev_trace=True, dev_out_dir=str(tmp_path))

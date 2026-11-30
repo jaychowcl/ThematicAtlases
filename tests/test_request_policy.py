@@ -443,3 +443,40 @@ def test_successful_response_remains_owned_by_caller():
     policy = RequestPolicy(max_retries=0, request_get=lambda **kw: response, allowed_hosts={'example.test'})
     assert policy.get('https://example.test/data') is response
     assert closed == []
+
+
+def test_bioc_gate_holds_one_transfer_and_propagates_final_retry_after(tmp_path):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from ThematicAtlases.integrations.pmc_text import BIOC_URL
+
+    started, release = threading.Event(), threading.Event()
+    gate = HostRequestGate(directory=tmp_path)
+    started_at = []
+    def get(**kwargs):
+        started_at.append(time.time())
+        started.set()
+        assert release.wait(3)
+        response = requests.Response()
+        response.status_code = 503
+        response.headers["Retry-After"] = "180"
+        response._content = b""
+        response._content_consumed = True
+        return response
+
+    def fetch():
+        policy = RequestPolicy(max_retries=0, request_get=get, host_gate=gate, max_inline_wait=0.1)
+        return policy.get(BIOC_URL.format(pmcid="PMC12"))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(fetch)
+        assert started.wait(3)
+        with pytest.raises(HostRequestCooldownDeferred):
+            pool.submit(fetch).result(timeout=2)
+        release.set()
+        with pytest.raises(requests.HTTPError) as failed:
+            first.result(timeout=2)
+    assert failed.value.response._thematic_atlases_retry_at >= started_at[0] + 179
+    with pytest.raises(HostRequestCooldownDeferred):
+        fetch()
+    assert len(started_at) == 1

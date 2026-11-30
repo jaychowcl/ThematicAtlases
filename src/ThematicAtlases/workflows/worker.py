@@ -8,6 +8,7 @@ import hashlib
 from pathlib import Path
 import time
 
+from ThematicAtlases.integrations.pmc_text import ACCESS_BATCH_SIZE, legacy_xml_failure
 from ThematicAtlases.integrations.magetab import SourceEvidenceCompatibilityError
 from ThematicAtlases.checkpoint import CheckpointItemLockTimeout, CheckpointStore
 from ThematicAtlases.run_archive import workflow_activity_lock
@@ -172,12 +173,17 @@ class TraceStageWorker:
         completed = 0
         deferred = 0
         yielded = False
-        for publication in publications:
+        for index, publication in enumerate(publications):
             if not self._continue_work(store):
                 yielded = not self._worker_allowed(store)
                 break
             try:
                 import inspect
+                if index % ACCESS_BATCH_SIZE == 0 and len(publications) - index > 1 and hasattr(wrapper, "prepare_pmc_access"):
+                    wrapper.prepare_pmc_access(publications[index:index + ACCESS_BATCH_SIZE], store)
+                    if not self._continue_work(store):
+                        yielded = not self._worker_allowed(store)
+                        break
                 options = {"checkpoint_store": store}
                 if "extract_accessions" in inspect.signature(wrapper.collect_publication_texts).parameters:
                     options["extract_accessions"] = self._read_manifest(store.path.parent).get("scrape_fulltext_accessions", True)
@@ -546,14 +552,10 @@ class TraceStageWorker:
     @staticmethod
     def _text_publication_complete(store, publication) -> bool:
         key = TraceStageWorker.publication_checkpoint_key(publication)
-        return all(
-            bool(
-                (checkpoint := store.get(stage, key))
-                and checkpoint["status"] in TERMINAL_CHECKPOINT_STATUSES
-                and (checkpoint.get("payload") or {}).get("extraction_complete", False)
-            )
-            for stage in ("publication_text",)
-        )
+        checkpoint = store.get("publication_text", key)
+        return bool(checkpoint and checkpoint["status"] in TERMINAL_CHECKPOINT_STATUSES
+                    and not legacy_xml_failure(checkpoint)
+                    and (checkpoint.get("payload") or {}).get("extraction_complete"))
 
     @classmethod
     def _review_discovery_terminal(cls, store, publication) -> bool:
@@ -607,9 +609,9 @@ class TraceStageWorker:
     @classmethod
     def _text_publication_actionable(cls, store, publication) -> bool:
         key = cls.publication_checkpoint_key(publication)
-        return any(
-            cls._checkpoint_actionable(store.get(stage, key))
-            for stage in ("publication_text",)
+        checkpoint = store.get("publication_text", key)
+        return cls._checkpoint_actionable(checkpoint) or bool(
+            checkpoint and checkpoint["status"] == "terminal_error" and legacy_xml_failure(checkpoint)
         )
 
     @classmethod

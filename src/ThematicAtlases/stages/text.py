@@ -6,6 +6,7 @@ from .results import PublicationTextsResult
 if TYPE_CHECKING:
     from ThematicAtlases.filterer.filterer import AtlasFilterer
 from ThematicAtlases.filterer.review import PUBLICATIONS
+from ThematicAtlases.integrations.pmc_text import legacy_xml_failure, pmc_retry_deferred
 import logging
 logger = logging.getLogger("ThematicAtlases.filterer.filterer")
 
@@ -47,7 +48,15 @@ class PublicationTextStage:
                     key = f"{publication.get('source', '')}:{publication.get('epmc_id', '')}"
                     saved = checkpoint_store.get("publication_text", key)
                     payload = (saved or {}).get("payload") or {}
-                    if saved and (saved["status"] in {"available", "no_data", "terminal_error"} or payload.get("pmc_text_policy")):
+                    needs_recovery = legacy_xml_failure(saved) or (
+                        payload.get("pmc_text_policy") and saved["status"] in {"pending", "retryable_error"}
+                        and not pmc_retry_deferred(saved, publication)
+                    )
+                    if needs_recovery:
+                        publication_texts.pop(publication_ref, None)
+                        publication = {k: v for k, v in publication.items()
+                                       if k not in {"text", "text_source", "full_text_status", "full_text_links"}}
+                    elif saved and (saved["status"] in {"available", "no_data", "terminal_error"} or payload.get("pmc_text_policy")):
                         current = {name: payload["publication"][name] for name in ("text", "text_source", "full_text_status")
                                    if name in (payload.get("publication") or {})}
                         publication = {**publication, **current}

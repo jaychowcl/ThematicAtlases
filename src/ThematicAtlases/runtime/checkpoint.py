@@ -614,6 +614,14 @@ class CheckpointStore:
             )
             return [self._item(row, connection, summary=summary) for row in rows]
 
+    def settled_publication_text_keys(self) -> set[str]:
+        """Read the covering status index without loading stored article bodies."""
+        with self._lock, self._connection() as connection:
+            return {row[0] for row in connection.execute(
+                "SELECT item_key FROM checkpoint_items WHERE stage='publication_text' "
+                "AND status IN ('available','no_data')"
+            )}
+
     def has_retryable(self, stage: str | None = None) -> bool:
         query = "SELECT 1 FROM checkpoint_items WHERE status = 'retryable_error'"
         params: tuple = ()

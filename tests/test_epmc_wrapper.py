@@ -122,6 +122,7 @@ def test_datalinks_and_full_text_share_checkpoint_provider_pacing(
         "source": "MED",
         "epmc_id": "1",
         "pmcid": "PMC1",
+        "isOpenAccess": "Y",
         "abstractText": "Abstract",
     }
 
@@ -773,6 +774,7 @@ def test_collect_publication_texts_fetches_full_text_xml_by_pmcid(monkeypatch) -
             {
                 "epmc_id": "123",
                 "pmcid": "PMC123",
+                "isOpenAccess": "Y",
                 "abstractText": "Abstract",
             }
         ]
@@ -815,6 +817,7 @@ def test_publication_text_item_lock_prevents_duplicate_concurrent_requests(
         "source": "MED",
         "epmc_id": "123",
         "pmcid": "PMC123",
+        "isOpenAccess": "Y",
         "abstractText": "Abstract fallback",
     }
 
@@ -860,6 +863,7 @@ def test_publication_text_defers_when_bounded_item_lock_is_busy(
         "source": "MED",
         "epmc_id": "123",
         "pmcid": "PMC123",
+        "isOpenAccess": "Y",
         "abstractText": "Abstract fallback",
     }
 
@@ -894,6 +898,7 @@ def test_collect_publication_texts_uses_abstract_when_full_text_unavailable(
             {
                 "epmc_id": "123",
                 "pmcid": "PMC123",
+                "isOpenAccess": "Y",
                 "abstractText": "Abstract fallback",
             }
         ]
@@ -920,6 +925,7 @@ def test_known_pmcid_404_keeps_abstract_but_marks_checkpoint_terminal(
                 "source": "MED",
                 "epmc_id": "123",
                 "pmcid": "PMC123",
+                "isOpenAccess": "Y",
                 "abstractText": "Abstract fallback",
             }
         ],
@@ -996,6 +1002,7 @@ def test_collect_publication_texts_retries_transient_failures(
         publications=[
             {
                 "pmcid": "PMC123",
+                "isOpenAccess": "Y",
                 "abstractText": "Abstract",
             }
         ]
@@ -1022,6 +1029,7 @@ def test_collect_publication_texts_uses_pmc_epmc_id_without_pmcid(monkeypatch) -
         publications=[
             {
                 "epmc_id": "PMC123",
+                "isOpenAccess": "Y",
                 "abstractText": "Abstract",
             }
         ]
@@ -1053,8 +1061,8 @@ def test_collect_publication_texts_resumes_after_completed_publication(
     monkeypatch.setattr(epmc_module.requests, "get", fake_get)
     monkeypatch.setattr(epmc_module.time, "sleep", lambda delay: None)
     publications = [
-        {"epmc_id": "1", "pmcid": "PMC1", "abstractText": "one"},
-        {"epmc_id": "2", "pmcid": "PMC2", "abstractText": "two"},
+        {"epmc_id": "1", "pmcid": "PMC1", "isOpenAccess": "Y", "abstractText": "one"},
+        {"epmc_id": "2", "pmcid": "PMC2", "isOpenAccess": "Y", "abstractText": "two"},
     ]
     store = CheckpointStore(tmp_path / "resume.sqlite")
     wrapper = EuropePMCWrapper()

@@ -245,7 +245,7 @@ Use `--query <keyword>` when the id is unknown.
   title: [EuropePMCWrapper](codebase.md#type-europe-pmc-wrapper)
   anchor: type-europe-pmc-wrapper
   purpose: Europe PMC network boundary and composition point for Datalinks, publication-text scanning, and injected official PubMed-GDS graph discovery.
-  keywords: EuropePMCWrapper, PubMedGDSLinkGraphWrapper, PublicationRecordPolicy, search, datalinks, fullTextXML, 404 terminal unavailable, ELink, ESummary, pubmed_gds, HostRequestGate, Retry-After, NCBI tool, NCBI email, API key, main_pipeline_phase, publication text lock
+  keywords: EuropePMCWrapper, PubMedGDSLinkGraphWrapper, PublicationRecordPolicy, search, datalinks, fullTextXML, isOpenAccess, batch eligibility, ncbiBioC, coverage gap, terminal unavailable, ELink, ESummary, pubmed_gds, HostRequestGate, Retry-After, NCBI tool, NCBI email, API key, main_pipeline_phase, publication text lock
 
 - id: type-geo-wrapper
   title: [GEOWrapper](codebase.md#type-geo-wrapper)
@@ -415,7 +415,7 @@ Use `--query <keyword>` when the id is unknown.
   title: [Europe PMC Wrapper](codebase.md#epmc-wrapper)
   anchor: epmc-wrapper
   purpose: Search, pagination, deduplication, Datalinks/text/graph composition, publication text, checkpoint, and endpoint detail.
-  keywords: EuropePMCWrapper, PubMedGDSLinkGraphWrapper, search, datalinks, PubMed GDS, ELink, ESummary, XML primary, JSON fallback, alternating rounds, request_delay, Retry-After, Scholix, fail closed, fullTextXML, preprintJATSXML, bioRxiv, medRxiv, accession extraction, abstract_regex, max_publications_per_query
+  keywords: EuropePMCWrapper, PubMedGDSLinkGraphWrapper, search, datalinks, PubMed GDS, ELink, ESummary, XML primary, JSON fallback, alternating rounds, request_delay, Retry-After, Scholix, fail closed, fullTextXML, ncbiBioC, preprintJATSXML, bioRxiv, medRxiv, accession extraction, abstract_regex, max_publications_per_query
 
 - id: pubmed-gds-link-graph
   title: [PubMed-GDS Link Graph](codebase.md#pubmed-gds-link-graph)

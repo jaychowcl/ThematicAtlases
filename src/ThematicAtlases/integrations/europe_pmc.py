@@ -27,10 +27,12 @@ from ThematicAtlases.accession_extraction import (
     extract_accessions_from_text,
 )
 
-logger = logging.getLogger("ThematicAtlases.wrappers.epmc")
+from ThematicAtlases.integrations.pmc_text import (
+    SECTION_DELIMITER_TEMPLATE, access_flag, identity, legacy_xml_failure,
+    lookup_access, pmc_retry_deferred, publication_pmcid, retrieve_pmc,
+)
 
-# Downstream parsers depend on this exact sentinel format in publication text.
-SECTION_DELIMITER_TEMPLATE = "<<<THEMATIC_ATLASES_SECTION:title={title}>>>"
+logger = logging.getLogger("ThematicAtlases.wrappers.epmc")
 
 DATASET_DATALINK_CATEGORIES = {
     "GEO",
@@ -629,6 +631,20 @@ class EuropePMCWrapper:
 
         return sections
 
+    def prepare_pmc_access(self, publications, checkpoint_store=None):
+        """Backfill access only for papers that can still require a provider request."""
+        candidates = [p for p in publications if publication_pmcid(p) and not access_flag(p.get("isOpenAccess"))]
+        if candidates and checkpoint_store:
+            if len(candidates) == 1:
+                p = candidates[0]
+                saved = checkpoint_store.get("publication_text", f"{p.get('source', '')}:{p.get('epmc_id', '')}")
+                if saved and saved["status"] in {"available", "no_data"}:
+                    return {}
+            else:
+                settled = checkpoint_store.settled_publication_text_keys()
+                candidates = [p for p in candidates if f"{p.get('source', '')}:{p.get('epmc_id', '')}" not in settled]
+        return lookup_access(candidates, self._request_policy, self._search_url, checkpoint_store)
+
     def collect_publication_texts(
         self,
         publications: list[dict],
@@ -640,6 +656,7 @@ class EuropePMCWrapper:
         abstract_fallbacks = 0
         missing_text = 0
 
+        eligibility = self.prepare_pmc_access(publications, checkpoint_store) if len(publications) > 1 else {}
         locked_publications = self._publication_text_items(
             publications,
             checkpoint_store=checkpoint_store,
@@ -654,13 +671,10 @@ class EuropePMCWrapper:
                 else None
             )
             checkpoint_payload = (checkpoint or {}).get("payload") or {}
-            if checkpoint and checkpoint_payload.get(
-                "contract_version"
-            ) == PUBLICATION_TEXT_CONTRACT_VERSION and checkpoint["status"] in {
-                "available",
-                "no_data",
-                "terminal_error",
-            }:
+            reusable = checkpoint and checkpoint["status"] in {"available", "no_data", "terminal_error"}
+            if checkpoint_payload.get("contract_version") == PUBLICATION_TEXT_CONTRACT_VERSION and (
+                (reusable and not legacy_xml_failure(checkpoint)) or pmc_retry_deferred(checkpoint, publication)
+            ):
                 enriched_publication = checkpoint_payload.get(
                     "publication", publication
                 )
@@ -670,7 +684,8 @@ class EuropePMCWrapper:
                         for linked in record.get("publications", []):
                             linked.pop("text", None)
                             linked.pop("full_text_links", None)
-                    checkpoint_store.put("publication_text", checkpoint_key, index, checkpoint["status"],
+                    checkpoint_store.put("publication_text", checkpoint_key, checkpoint["ordinal"], checkpoint["status"],
+                        error=checkpoint.get("error"), error_type=checkpoint.get("error_type"), failure_category=checkpoint.get("failure_category"),
                         payload={**checkpoint_payload, "records": records, "extraction_complete": True, "extraction_enabled": True})
                 enriched_publications.append(enriched_publication)
                 continue
@@ -686,21 +701,20 @@ class EuropePMCWrapper:
             checkpoint_error = None
             checkpoint_retry_at = None
 
+            pmc_result = None
+            if full_text_id:
+                flag = access_flag(publication.get("isOpenAccess"))
+                key = identity(publication)
+                if not flag and key not in eligibility:
+                    eligibility.update(lookup_access([publication], self._request_policy, self._search_url, checkpoint_store))
+                access = {"flag": flag} if flag else eligibility[key]
+                pmc_result = retrieve_pmc(self, publication, access, checkpoint, checkpoint_store)
             try:
-                if full_text_id:
-                    logger.debug(
-                        "EuropePMC fullTextXML request epmc_id=%r",
-                        full_text_id,
-                    )
-                    full_text_xml = self._full_text_xml(epmc_id=full_text_id)
-                    text, links = self._text_and_links_from_xml(full_text_xml)
-                    enriched_publication = {
-                        **publication,
-                        "text": text,
-                        "full_text_links": links,
-                        "text_source": "fullTextXML",
-                        "full_text_status": "available",
-                    }
+                if pmc_result:
+                    enriched_publication = pmc_result.publication
+                    checkpoint_status = pmc_result.status
+                    checkpoint_error = pmc_result.error
+                    checkpoint_retry_at = pmc_result.retry_at
                 else:
                     preprint_text = self._preprint_full_text(publication)
                     enriched_publication = (
@@ -783,11 +797,12 @@ class EuropePMCWrapper:
                 checkpoint_store.put(
                     "publication_text",
                     checkpoint_key,
-                    index,
+                    checkpoint["ordinal"] if checkpoint else index,
                     checkpoint_status,
                     payload={
                         "contract_version": PUBLICATION_TEXT_CONTRACT_VERSION,
                         "publication": enriched_publication,
+                        **({"pmc_text_policy": 1, "pmc_text_attempts": pmc_result.attempts} if pmc_result else {}),
                         "records": extracted,
                         "extraction_complete": True,
                         "extraction_enabled": extract_accessions,
@@ -798,14 +813,15 @@ class EuropePMCWrapper:
                         ),
                     },
                     error=checkpoint_error,
-                    error_type=("HTTPError" if checkpoint_error is not None else None),
+                    error_type=(pmc_result.error_type if pmc_result else "HTTPError" if checkpoint_error is not None else None),
                     failure_category=(
                         "public_full_text_unavailable"
                         if enriched_publication["full_text_status"] == "unavailable"
                         else None
                     ),
                 )
-            time.sleep(self._request_settings["request_delay"])
+            if not pmc_result:  # PMC calls already use shared per-host pacing.
+                time.sleep(self._request_settings["request_delay"])
 
         logger.info(
             "EuropePMC publication text stats publications_checked=%s full_text_available=%s abstract_fallbacks=%s missing_text=%s",
@@ -1251,16 +1267,7 @@ class EuropePMCWrapper:
         return self._publication_policy.publication_key(publication)
 
     def _full_text_id(self, publication: dict) -> str:
-        pmcid = str(publication.get("pmcid", "")).strip()
-        epmc_id = str(publication.get("epmc_id", "")).strip()
-
-        if pmcid:
-            return pmcid
-
-        if epmc_id.upper().startswith("PMC"):
-            return epmc_id
-
-        return ""
+        return publication_pmcid(publication)
 
     def _preprint_full_text(self, publication: dict) -> dict | None:
         source = str(publication.get("source", "")).strip().upper()

@@ -28,7 +28,7 @@ class EPMC(EuropePMCWrapper):
     def _search(self,query,cursor):
         self.calls.append('search')
         return {'hitCount':0 if self.empty else 1,'resultList':{'result':[] if self.empty else [
-            {'id':'1','source':'MED','pmid':'1','pmcid':'PMC1','title':'Fibrosis','abstractText':'GSE1'}]}}
+            {'id':'1','source':'MED','pmid':'1','pmcid':'PMC1','isOpenAccess':'Y','title':'Fibrosis','abstractText':'GSE1'}]}}
     def _datalinks(self,source,epmc_id):
         self.calls.append('datalinks')
         return {}

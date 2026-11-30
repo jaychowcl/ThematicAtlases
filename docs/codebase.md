@@ -671,6 +671,19 @@ the Python API, or the canonical parent-adapter workflow documented in the
   [`PubMedGDSLinkGraphWrapper`](../src/ThematicAtlases/wrappers/pubmed_gds.py).
   The graph wrapper isolates exact NCBI ELink/ESummary projection and is
   independently injectable for tests or composing applications.
+- New search hits retain Europe PMC’s `isOpenAccess` flag. Older unresolved PMC
+  rows use lite searches of up to 160 identities matched by source, Europe PMC
+  record ID and PMCID. A run-local eligibility cache preserves original pages,
+  saved full text and the publication cohort. Confirmed `N` keeps abstract and
+  dataset evidence with `full_text_status=not_open_access`. Failed or unmatched
+  lookups keep `eligibility_unknown` and a due time.
+- Confirmed `Y` tries Europe PMC XML first. A recorded primary failure admits
+  NCBI BioC directly on resume. The BioC reader checks document and passage
+  identifiers, accepts narrative body paragraphs, and retains ordered section
+  headings and dataset links for accession extraction and review. The source is
+  `ncbiBioC`. Per-provider failure checkpoints preserve cooldowns and allow a
+  later retry when either service can recover. BioC uses the shared host gate,
+  with one in-flight transfer and starts at least one second apart.
 <a id="type-geo-wrapper"></a>
 - [`GEOWrapper`](../src/ThematicAtlases/wrappers/geo.py) and
   [`ArrayExpressWrapper`](../src/ThematicAtlases/wrappers/ae.py) isolate remote
@@ -1023,7 +1036,7 @@ queries -> search -> datalinks + publication-text accession scan -> merge/dedupe
    the authoritative `run.config.queries` value and is checkpointed so trace
    publication and resume preserve the queries actually sent to discovery.
 3. `AtlasCollector.collect_jsons` calls Europe PMC Datalinks and, by default,
-   scans Europe PMC `fullTextXML`, supported bioRxiv/medRxiv JATS, or abstract
+   scans eligible Europe PMC XML or NCBI BioC, supported bioRxiv/medRxiv JATS, or abstract
    fallback with the deterministic accession registry. Visible text covers
    GEO and curated biomedical accession families; hidden JATS `href` targets
    cover stable curated portals and data repositories, not generic file shares.
@@ -2105,7 +2118,7 @@ skipped, failed, full-text, fallback, and missing counts.
 - With `require_main_datalinks_phase=True`, missing or non-Datalinks phase metadata yields without starting work. `EuropePMCWrapper.collect_accessions` advertises `datalinks` before collection and atomically changes it to `downstream` after Datalinks returns. The sidecar checks this value before every metadata, text, and model item, finishes only its current item, then yields. It never changes the main run status, stage state, phase, manifest, fingerprint, or collected-accession artifact.
 - When `theme` is provided, `PublicationTextReviewer.review_publication_texts(...)` reviews each `publication_texts` entry with `agentic_curator.ThematicReviewer.review_relevancy(...)`. The reviewer receives `publication_texts[ref]["text"]`, not `accessions[].publications[].abstractText` directly, plus the title and every distinct associated GSE accession. When metadata exists, context contains one compact `build_miniml_metadata_context(...)` entry per associated accession; full MINiML, protocol, platform, and author sections are not sent. Original `accession_metadata` remains unchanged in atlas and trace artifacts.
 - Collected accession JSONs keep Europe PMC abstracts at `accessions[].publications[].abstractText`. During filtering, publication text enrichment promotes either full text or abstract fallback into `publication_texts[ref]["text"]`.
-- Publication text source values distinguish the fallback path: fullTextXML success stores `text_source="fullTextXML"`; full text unavailable or failed with a non-empty abstract stores `text_source="abstractText"`; full text and abstract both missing or empty stores `text=""` and `text_source="none"`.
+- Publication text source values distinguish the fallback path: successful PMC retrieval stores `text_source="fullTextXML"` or `"ncbiBioC"`; full text unavailable or failed with a non-empty abstract stores `text_source="abstractText"`; full text and abstract both missing or empty stores `text=""` and `text_source="none"`.
 - `review_strategy="direct"` is the sole supported strategy. Agentic Curator revision 4 with evidence contract 2 first derives one shared catalogue of 1–`max_review_criteria` generic criteria (default maximum 12) from the non-empty theme, then each publication call receives that fixed catalogue and returns evidence/decisions without regenerating it. The catalogue is cached under a theme/strategy/reviewer-identity key and reused across resume invocations. Every publication still requires exactly one complete assessment per supplied accession; a destructive exclusion is accepted only when a failed criterion cites a caller-verified exact quote by source kind and source ID tied to that accession. The model neither receives nor returns source digests, offsets, JSON pointers, or evidence contract fields. The retired evidence-then-judgement value fails before a model call.
 - Direct output is stored under `publication_texts[ref]["agentic_curator"]` with `theme`, `strategy`, `review_revision`, `evidence_contract_version`, `criteria`, `judgement`, `reasoning`, `confidence`, `accession_assessments`, derived `accessions_to_remove`, `raw_review`, `review_input_hash`, `review_contract_version`, and `reviewer_identity`. The reviewer identity binds provider, model, generation configuration, and prompt SHA-256. The model owns `qualifies`/`exclude`/`uncertain` and publication relevance decisions; agentic-curator derives removals only from grounded exclusions. With explicit `prune_accessions=True`, each removal drops that publication–accession association; the accession remains when another publication retains it and is dropped only when no associations remain. The default is `False`. `review_filter` independently applies publication-level judgements. Native Atlas 1.2 preserves the full validated accession assessments and independent review status; see the [fidelity contract](#atlas12-reliability).
 - The complete available publication remains the primary context. When accession metadata was collected first, each GSE additionally receives its own compact, at-most-500-character MINiML context. Full MINiML, author, protocol, and platform content is not sent, and absent metadata is represented by no compact context rather than inferred accession knowledge.
@@ -2279,11 +2292,11 @@ resume without refetching completed pages.
 
 Current public methods:
 
-- `collect_accessions(queries, max_publications=None, max_publications_per_query=None, checkpoint_store=None, scrape_fulltext_accessions=True) -> list[dict]`: searches and deduplicates publications, advertises main phase `datalinks`, fetches Datalinks, changes the phase to `downstream`, optionally scans Europe PMC XML, supported preprint JATS, or abstract fallback, resolves exact official PubMed→GDS links, merges normalized accession records with provenance, and returns candidates before repository filtering.
+- `collect_accessions(queries, max_publications=None, max_publications_per_query=None, checkpoint_store=None, scrape_fulltext_accessions=True) -> list[dict]`: searches and deduplicates publications, advertises main phase `datalinks`, fetches Datalinks, changes the phase to `downstream`, optionally scans eligible Europe PMC XML or NCBI BioC, supported preprint JATS, or abstract fallback, resolves exact official PubMed→GDS links, merges normalized accession records with provenance, and returns candidates before repository filtering.
 - `collect_publications(queries, max_publications=None, max_publications_per_query=None) -> list[dict]`: searches Europe PMC for each query and returns normalized, cross-query-deduplicated publication rows. The per-query limit list aligns with query order; configured limits can expand pagination beyond the default five pages.
-- `collect_publication_texts(publications: list[dict], checkpoint_store=None) -> list[dict]`: fetches Europe PMC `fullTextXML`, then official bioRxiv/medRxiv JATS for supported preprints, and otherwise falls back to abstracts. With a checkpoint store, each publication is locked and a busy bounded lock defers that item.
+- `collect_publication_texts(publications: list[dict], checkpoint_store=None) -> list[dict]`: applies the [PMC access and BioC policy](#type-europe-pmc-wrapper), fetches official JATS for supported preprints, and retains available abstract evidence. With a checkpoint store, each publication is locked and a busy bounded lock defers that item.
 - `collect_datalinks(publications: list[dict], checkpoint_store=None) -> list[dict]`: calls only the Europe PMC datalinks API for publication rows, flattens datalink rows internally, deduplicates by accession, and returns accession records; publication-text fetching belongs to `collect_accessions`. Datalinks and Europe PMC full-text request starts share the run-local cross-process provider interval.
-- `accessions_from_fulltexts(publications, checkpoint_store=None) -> list[dict]`: extracts registry matches from available Europe PMC XML or preprint JATS with `fulltext_regex` provenance and from abstract fallback with `abstract_regex` provenance, then checkpoints each publication.
+- `accessions_from_fulltexts(publications, checkpoint_store=None) -> list[dict]`: extracts registry matches from available Europe PMC XML, NCBI BioC or preprint JATS with `fulltext_regex` provenance and from abstract fallback with `abstract_regex` provenance, then checkpoints each publication.
 - `accessions_from_link_graph(publications, checkpoint_store=None, cached_only=False) -> list[dict]`: delegates numeric-PMID discovery to the injected NCBI graph provider and can replay only existing graph checkpoints without network calls.
 - `merge_accessions(datalink_accessions, scraped_accessions, link_graph_accessions=None) -> list[dict]`: performs deterministic Datalinks → text → graph, case-insensitive accession/publication merging while retaining every discovery source and graph provenance.
 - `publication_text_sections(text: str) -> list[dict]`: parses section-delimited publication text into ordered section dictionaries.
@@ -2294,6 +2307,7 @@ The wrapper uses `requests.get()` against:
 https://www.ebi.ac.uk/europepmc/webservices/rest/search
 https://www.ebi.ac.uk/europepmc/webservices/rest/{source}/{epmc_id}/datalinks
 https://www.ebi.ac.uk/europepmc/webservices/rest/{pmcid}/fullTextXML
+https://www.ncbi.nlm.nih.gov/research/bionlp/RESTful/pmcoa.cgi/BioC_json/{pmcid}/unicode
 https://api.biorxiv.org/details/{biorxiv|medrxiv}/{doi}/na/json
 https://www.biorxiv.org/...source.xml
 https://www.medrxiv.org/...source.xml
@@ -2467,7 +2481,7 @@ Publication text enrichment uses:
 https://www.ebi.ac.uk/europepmc/webservices/rest/{id}/fullTextXML
 ```
 
-The full-text ID is the publication `pmcid` when present, or `epmc_id` when it is PMC-style. Successful fullTextXML responses are parsed into section-delimited plain text and stored as `text` with `text_source="fullTextXML"` and `full_text_status="available"`. Section delimiters use this exact sentinel, which downstream parsers may split on:
+For confirmed open-access articles, the full-text ID is the publication `pmcid` when present, or `epmc_id` when it is PMC-style. Successful fullTextXML responses are parsed into section-delimited plain text and stored as `text` with `text_source="fullTextXML"` and `full_text_status="available"`. Section delimiters use this exact sentinel, which downstream parsers may split on:
 
 ```text
 <<<THEMATIC_ATLASES_SECTION:title=Methods>>>
@@ -2475,10 +2489,12 @@ The full-text ID is the publication `pmcid` when present, or `epmc_id` when it i
 
 `publication_text_sections(text)` converts delimited text back into ordered dictionaries such as `{"title": "Methods", "text": "..."}`. For plain fallback text without sentinels, it returns one `Text` section when text is non-empty.
 
-If full text is unavailable, non-open-access, missing a PMC identifier, empty, or fails with an unrecoverable error, the publication remains in provenance and the shared publication text map falls back to `abstractText` when present. In that fallback path, `text_source` is `abstractText` when the abstract is non-empty, otherwise `none`; `full_text_status` is `unavailable`, `missing_pmcid`, or `error`; and fallback text is not delimiter-wrapped. Publisher pages and `fullTextUrls` are not fetched.
-An ordinary fullTextXML 404 is an authoritative terminal unavailability
-checkpoint rather than retryable work; throttling responses, 5xx responses,
-and concrete transport failures remain retryable.
+Abstract fallback keeps the paper in provenance and the shared publication map.
+Its `text_source` is `abstractText` or `none` when the abstract is empty.
+The `full_text_status` records `not_open_access`, `eligibility_unknown`,
+`missing_pmcid`, `unavailable` or `error`. Both eligible services returning 404
+settles the checkpoint as terminal unavailable. Provider cooldowns and transient
+failures retain a due retry. [Retrieval and eligibility policy](#type-europe-pmc-wrapper)
 
 The datalink request uses:
 

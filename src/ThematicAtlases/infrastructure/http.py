@@ -40,6 +40,7 @@ DEFAULT_HOST_START_INTERVALS = {
     "ftp.ncbi.nlm.nih.gov": 1.0,
     "ftp.ebi.ac.uk": 1.0,
     "www.ebi.ac.uk": 0.5,
+    "www.ncbi.nlm.nih.gov": 1.0,
 }
 
 
@@ -143,6 +144,17 @@ class RequestPolicy:
         if retry_limit < 0:
             raise ValueError("max_retries must not be negative")
         self._validate_url(url)
+        parsed = urlsplit(url)
+        if parsed.hostname == "www.ncbi.nlm.nih.gov" and parsed.path.startswith("/research/bionlp/RESTful/pmcoa.cgi/"):
+            # Hold the transfer lease through body consumption, including bounded retries.
+            # The host gate inside each HTTP attempt enforces starts and Retry-After.
+            with self._host_gate.slot("ncbi-bioc-transfer", min_interval_seconds=0,
+                                      max_wait_seconds=self.max_inline_wait) as waited:
+                self.rate_wait_seconds += waited
+                return self._get(url, params, retry_exceptions, raise_for_status, retry_limit)
+        return self._get(url, params, retry_exceptions, raise_for_status, retry_limit)
+
+    def _get(self, url, params, retry_exceptions, raise_for_status, retry_limit):
         for attempt in range(retry_limit + 1):
             try:
                 response = self._request_with_redirects(url, params=params)
@@ -201,7 +213,9 @@ class RequestPolicy:
                     self._sleep_and_advance(delay)
                     self.rate_wait_seconds += delay
                     continue
-                if response.status_code in {403, 429}:
+                if response.status_code in {403, 429} or (
+                    response.status_code in self.retry_statuses and response.headers.get("Retry-After")
+                ):
                     delay = self.retry_delay(
                         response,
                         attempt,
