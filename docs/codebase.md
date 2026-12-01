@@ -2624,8 +2624,9 @@ the default uses MSC standard enrichment and related-study expansion.
 GEO resolution and study conversion have separate checkpoints. A validated
 partial conversion can also retain a specific ENA file-report request with
 its accession, fields, originating attempt and affected sample/run identities.
-Ordinary resume honors the ENA host cooldown, retrieves due reports, and saves
-the verified response before updating the affected runs. A single transaction
+The atlas commits each request intent under its originating attempt before
+transport. Ordinary resume honors the ENA host cooldown and saves each
+verified response before updating the affected runs. A single transaction
 publishes the replacement attempt and completes the repair. The original
 attempt and unrelated findings remain accessible. See [contract 2.1](#workflow-checkpoints-v2).
 

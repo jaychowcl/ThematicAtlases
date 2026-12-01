@@ -12,6 +12,15 @@ class BindingConflict(ValueError):
     """The saved file identity conflicts with the verified provider response."""
 
 
+def record_intent(store, key, owner, request, study, sample, runs):
+    with store._connection() as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS ena_file_intents(
+            owner TEXT, study_key TEXT NOT NULL, accession TEXT, source_study TEXT, sample TEXT,
+            request TEXT NOT NULL, runs TEXT NOT NULL, PRIMARY KEY(owner,accession,source_study,sample))""")
+        db.execute("INSERT OR IGNORE INTO ena_file_intents VALUES(?,?,?,?,?,?,?)",
+                   (owner,key,request['accession'],study,sample,json.dumps(request),json.dumps(runs)))
+
+
 def _tables(db):
     db.execute("""CREATE TABLE IF NOT EXISTS ena_file_requests(
         origin TEXT, accession TEXT, study_key TEXT NOT NULL, descriptor TEXT NOT NULL,
@@ -57,6 +66,18 @@ def register(db, key, marker, packages):
         indexes = by_identity.get(entry.get('dataset'),())
         if len(indexes) == 1:
             targets[accession][indexes[0], sample].update(entry.get('returned_runs') or ())
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='ena_file_intents'").fetchone():
+        for accession, study, sample, raw in db.execute(
+            "SELECT accession,source_study,sample,runs FROM ena_file_intents WHERE owner=? AND study_key=?",
+            (origin,key)):
+            indexes = by_identity.get(study,())
+            if accession in requests and len(indexes) == 1:
+                index = indexes[0]
+                expected = set(json.loads(raw))
+                rows = [s for s in packages[index].get('sample',()) if s.get('iid') == sample]
+                if len(rows) == 1:
+                    known = {v.get('run') for v in rows[0].get('sra_run') or ()}
+                    targets[accession][index,sample].update(known & expected)
     registered = set()
     for accession, causes in requests.items():
         due = max((issue.get('retry_at') or 0 for issue in causes),default=0)

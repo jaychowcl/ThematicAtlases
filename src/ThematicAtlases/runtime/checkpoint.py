@@ -506,7 +506,7 @@ class CheckpointStore:
             self._inline_trace = False
 
     def put_conversion(self, key, ordinal, status, *, packages, fields, package_headers=None, outcome=blocks.ABSENT,
-                       last_failure=blocks.ABSENT, provenance=blocks.ABSENT, error=None,
+                       last_failure=blocks.ABSENT, provenance=blocks.ABSENT, storage_attempt=None, error=None,
                        error_type=None, failure_category=None):
         if status not in CHECKPOINT_STATUSES:
             raise ValueError(f"unsupported checkpoint status: {status!r}")
@@ -517,7 +517,8 @@ class CheckpointStore:
             with self._lock, self._connection() as db:
                 db.execute("BEGIN IMMEDIATE")
                 marker = blocks.write_conversion(db, packages=packages, fields=fields, outcome=outcome,
-                                                 last_failure=last_failure, package_headers=package_headers)
+                                                 last_failure=last_failure, package_headers=package_headers,
+                                                 attempt=storage_attempt)
                 if marker['has_provider_retry']:
                     from .ena_repairs import register
                     register(db,key,marker,packages)

@@ -113,12 +113,18 @@ class MetadataConversionAdapter:
         packages = fields.pop("packages")
         outcome = failure = provenance = ABSENT
         error = None
+        attempt = uuid4().hex
         try:
-            batch = converter.convert(
-                accession, out_type="json",
-                preparation=PreparationPolicy(enrichment=self.settings["enrichment"], expand_studies=True),
-                runtime=RuntimeOptions(resource_profile=self.profile),
-            )
+            from meta_standards_converter.provider_issues import file_report_recording
+            from ThematicAtlases.runtime.ena_repairs import record_intent
+            writer = (lambda request, study, sample, runs: record_intent(
+                store,key,attempt,request,study,sample,runs)) if isinstance(store,CheckpointStore) else None
+            with file_report_recording(writer):
+                batch = converter.convert(
+                    accession, out_type="json",
+                    preparation=PreparationPolicy(enrichment=self.settings["enrichment"], expand_studies=True),
+                    runtime=RuntimeOptions(resource_profile=self.profile),
+                )
             if len(batch.items) != 1:
                 raise ValueError("one study conversion must return exactly one input outcome")
             item = batch.items[0]
@@ -155,13 +161,13 @@ class MetadataConversionAdapter:
                 retained.pop("last_failure", None)
                 retained.pop("next_retry_at", None)
                 fields = {**retained, **fields}
-        fields.update(attempt_id=uuid4().hex, retry_trigger=trigger)
+        fields.update(attempt_id=attempt, retry_trigger=trigger)
         status_fields = dict(error=json.dumps(error) if error else None,
                              error_type=error.get("error_type") if error else None,
                              failure_category=("transient" if status == "retryable_error" else "permanent") if error else None)
         if bounded:
             # A retained pre-index payload may still require canonicalization on read.
-            index = {}
+            index = {"storage_attempt": attempt} if isinstance(store, CheckpointStore) else {}
             if isinstance(store, CheckpointStore) and not (previous and error):
                 index["package_headers"] = [package_header(package) for package in packages]
             store.put_conversion(key, ordinal, status, packages=packages, fields=fields, outcome=outcome,
