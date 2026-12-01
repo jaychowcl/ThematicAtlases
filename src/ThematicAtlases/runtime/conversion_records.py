@@ -52,6 +52,23 @@ def inline_payload(db, key, version):
     raise ValueError(f"Missing inline metadata attempt for {key}")
 
 
+def _same_json_order(left, right):
+    """Check whether using the stored value reproduces the canonical JSON exactly."""
+    if left is right:
+        return True
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return (len(left) == len(right) and
+                all(k == other and _same_json_order(value, normalized)
+                    for (k, value), (other, normalized) in zip(left.items(), right.items())))
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_same_json_order(v, n) for v, n in zip(left, right))
+    if isinstance(left, float):
+        return left.hex() == right.hex()
+    return left == right
+
+
 @dataclass(frozen=True)
 class ConversionSource:
     database: Path
@@ -120,7 +137,7 @@ def projected_payload(store, saved):
                 try:
                     normalized = canonicalize_miniml_package(value)
                     header = package_header(normalized)
-                    canonical = canonical and value == normalized
+                    canonical = canonical and _same_json_order(value, normalized)
                     del normalized
                 except (TypeError, ValueError):
                     headers = []

@@ -242,3 +242,27 @@ def test_debug_output_visits_diagnostic_occurrences_without_expanding_the_receip
     monkeypatch.setattr(blocks, "read_conversion", lambda *a, **kw: pytest.fail("debug writer expanded diagnostics"))
     trace.write("01_collected_accessions.json", compact)
     assert (trace.directory / "01_collected_accessions.json").read_text() == json.dumps(expected, indent=2)
+
+
+@pytest.mark.parametrize("inline", [True, False])
+def test_unindexed_package_preserves_canonical_nested_field_order(tmp_path, inline):
+    import json
+    import sqlite3
+
+    store = CheckpointStore(tmp_path / "state.sqlite")
+    adapter = MetadataConversionAdapter("geo", converter=Converter(outcome("GSE1")))
+    record = {"datalink_id": "GSE1"}
+    adapter.collect([record], store)
+    saved = store.get("metadata_conversion", "geo:GSE1")
+    payload = saved["payload"]
+    package = payload["packages"][0]
+    package["series"] = dict(reversed(list(package["series"].items())))
+    if inline:
+        with sqlite3.connect(store.path) as db:
+            db.execute("UPDATE checkpoint_items SET payload=? WHERE stage='metadata_conversion' AND item_key='geo:GSE1'",
+                       (json.dumps(payload),))
+    else:
+        store.put("metadata_conversion", "geo:GSE1", 0, "available", payload=payload)
+    eager = adapter.records(record, saved)
+    restored = adapter.collect([record], store, cached_only=True)
+    assert json.dumps(restored) == json.dumps(eager)
