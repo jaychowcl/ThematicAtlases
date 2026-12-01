@@ -125,6 +125,18 @@ identity. Read-only views select the latest matching outcome, preserve failed an
 not-run statuses, and omit review decisions whose metadata/text input hash changed.
 Partial conversion outputs carry the `metadata_conversion_partial` diagnostic.
 
+In a checkpointed collection, each metadata record carries its immutable attempt
+and package index through accession merging and thematic review. New block layouts
+include the package identities and fallback repository evidence used for routing.
+Earlier block and inline attempts derive these fields one package or inline item
+at a time. Review reads the selected MINiML package for context. Full checkpoint
+reads, external filters, public collection results and exported JSON include the
+original diagnostics and dataset histories. Debug JSON and review exports stream
+the ordered diagnostic occurrences from their shared on-disk warning pool.
+An explicit full-result API therefore
+still needs memory for the records it returns. The memory and output-fidelity
+regressions run with `pytest tests/test_metadata_conversion.py tests/test_conversion_blocks.py tests/test_review_snapshot.py`.
+
 `run_metadata.pipeline_position` is the single current workflow-position record.
 Stage/item states and its current position supply progress/pause reports. Small
 reports, explicitly requested reports and final outputs remain available.

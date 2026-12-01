@@ -122,3 +122,123 @@ def test_related_packages_keep_their_repository_and_originating_publications():
     assert all(r['publications'] == record['publications'] for r in result)
     assert all(AtlasHarmonizer()._eligibility_reason(r) is None for r in result)
     assert result[1]['source_datalink_id'] == 'E-MTAB-1'
+
+
+def test_scoped_collection_keeps_checkpoint_references_until_materialization(tmp_path, monkeypatch):
+    from ThematicAtlases.runtime import conversion_blocks as blocks
+    from ThematicAtlases.runtime.conversion_records import reference_scope, materialize_record
+
+    store = CheckpointStore(tmp_path / "checkpoint.sqlite")
+    converter = Converter(outcome("GSE1", "GSE2"), outcome("GSE3"))
+    adapter = MetadataConversionAdapter("geo", converter=converter)
+    inputs = [{"datalink_id": key, "publications": [{"pmid": "7"}]} for key in ("GSE1", "GSE3")]
+    full_read = blocks.read_conversion
+    reads = []
+
+    def observed(*args, **kwargs):
+        reads.append(args[1])
+        return full_read(*args, **kwargs)
+
+    monkeypatch.setattr(blocks, "read_conversion", observed)
+    with reference_scope(store):
+        first = adapter.collect(inputs, store)
+        again = adapter.collect(inputs, store)
+    assert [record["datalink_id"] for record in first] == ["GSE1", "GSE2", "GSE3"]
+    assert len(converter.calls) == 2
+    assert reads == []
+    expected = adapter.collect(inputs, store)
+    assert [materialize_record(r) for r in first] == expected
+    assert [materialize_record(r) for r in again] == expected
+
+
+@pytest.mark.parametrize("layout", ["inline", "previous_blocks", "indexed"])
+def test_original_attempt_survives_replacement_and_review_export(tmp_path, layout, monkeypatch):
+    import json
+    import sqlite3
+    from ThematicAtlases.runtime import conversion_blocks as blocks
+    from ThematicAtlases.runtime.conversion_records import materialize_record, reference_scope
+    from ThematicAtlases.runtime.review_snapshot import ReviewSnapshot, _roster_record
+    from ThematicAtlases.runtime.trace import DevTraceWriter
+
+    trace = DevTraceWriter(str(tmp_path), "original", {"debug_snapshots": True})
+    store = trace.checkpoint_store
+    key = "geo:GSE1"
+    adapter = MetadataConversionAdapter("geo", converter=Converter(outcome("GSE1", "GSE2")))
+    inputs = [{"datalink_id": "GSE1", "publications": [{"pmid": "1"}]}]
+    original = adapter.collect(inputs, store)
+    payload = store.get("metadata_conversion", key)["payload"]
+    if layout == "inline":
+        # Include the original v2 inline format without an attempt UUID.
+        payload.pop("attempt_id", None)
+        with sqlite3.connect(store.path) as db:
+            db.execute("UPDATE checkpoint_items SET payload=? WHERE stage='metadata_conversion' AND item_key=?",
+                       (json.dumps(payload), key))
+    elif layout == "previous_blocks":
+        store.put("metadata_conversion", key, 0, "available", payload=payload)
+    original = adapter.collect(inputs, store)
+    with reference_scope(store):
+        refs = adapter.collect(inputs, store)
+    # The reader and snapshot must use the same immutable attempt after a retry.
+    store.put("metadata_conversion", key, 0, "terminal_error", payload={"packages": []})
+    assert [materialize_record(row) for row in refs] == original
+    snapshot = ReviewSnapshot(trace)
+    with monkeypatch.context() as patch:
+        patch.setattr(blocks, "read_conversion", lambda *a, **kw: pytest.fail("roster expanded diagnostics"))
+        with snapshot.roster({}, str) as observe:
+            assert list(observe(refs)) == refs
+    with sqlite3.connect(store.path) as db:
+        replay = [_roster_record(db, *row) for row in db.execute("SELECT ordinal,record FROM review_accessions ORDER BY ordinal")]
+    assert replay == original
+    trace.write("01_collected_accessions.json", refs)
+    assert json.loads((trace.directory / "01_collected_accessions.json").read_text()) == original
+
+
+def test_related_packages_keep_evidence_through_alias_merge_and_review(tmp_path, monkeypatch):
+    from ThematicAtlases.collector import AtlasCollector
+    from ThematicAtlases.filterer.review import PublicationTextReviewer
+    from ThematicAtlases.runtime import conversion_blocks as blocks
+    from ThematicAtlases.runtime.conversion_records import materialize_record, reference_scope
+    from ThematicAtlases.wrappers.metadata_records import merge_metadata_evidence
+
+    first, second = outcome("GSE1", "GSE2"), outcome("GSE2")
+    second.items[0].payload[0]["series"]["title"] = "distinct original study metadata"
+    store = CheckpointStore(tmp_path / "state.sqlite")
+    adapter = MetadataConversionAdapter("geo", converter=Converter(first, second))
+    inputs = [{"datalink_id": key, "publications": [{"pmid": key, "publication_text_ref": key}]}
+              for key in ("GSE1", "GSE2")]
+    full = adapter.collect(inputs, store)
+    expected = merge_metadata_evidence(full[1], full[2])
+    expected_context = PublicationTextReviewer().publication_review_contexts(full)
+    with reference_scope(store), monkeypatch.context() as patch:
+        patch.setattr(blocks, "read_conversion", lambda *a, **kw: pytest.fail("early full read"))
+        refs = adapter.collect(inputs, store, cached_only=True)
+        merged = merge_metadata_evidence(refs[1], refs[2])
+        assert AtlasCollector._metadata_aliases(merged) == AtlasCollector._metadata_aliases(expected)
+        assert PublicationTextReviewer().publication_review_contexts(refs) == expected_context
+    assert materialize_record(merged) == expected
+    assert len(merged["metadata_alternatives"]) == 1
+
+
+def test_debug_output_visits_diagnostic_occurrences_without_expanding_the_receipt(tmp_path, monkeypatch):
+    import json
+    from ThematicAtlases.runtime import conversion_blocks as blocks
+    from ThematicAtlases.runtime.conversion_records import reference_scope
+    from ThematicAtlases.runtime.trace import DevTraceWriter
+
+    trace = DevTraceWriter(str(tmp_path), "export", {"debug_snapshots": True})
+    store = trace.checkpoint_store
+    adapter = MetadataConversionAdapter("geo", converter=Converter(outcome("GSE1")))
+    inputs = [{"datalink_id": "GSE1"}]
+    adapter.collect(inputs, store)
+    payload = store.get("metadata_conversion", "geo:GSE1")["payload"]
+    warnings = [{"z": "repeated", "a": [3]}, {"a": "é"}, {"z": "repeated", "a": [3]}]
+    payload["outcome"].update(diagnostics=warnings, dataset_outcomes={
+        "GSE1": {"history": [{"diagnostics": list(reversed(warnings))}, {"diagnostics": []}]}
+    })
+    store.put("metadata_conversion", "geo:GSE1", 0, "available", payload=payload)
+    expected = adapter.collect(inputs, store)
+    with reference_scope(store):
+        compact = adapter.collect(inputs, store)
+    monkeypatch.setattr(blocks, "read_conversion", lambda *a, **kw: pytest.fail("debug writer expanded diagnostics"))
+    trace.write("01_collected_accessions.json", compact)
+    assert (trace.directory / "01_collected_accessions.json").read_text() == json.dumps(expected, indent=2)

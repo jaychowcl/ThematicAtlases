@@ -517,6 +517,9 @@ class Atlas:
                         latest = texts
 
                 options["_review_progress_callback"] = remember
+        if isinstance(jsons, list) and getattr(self._filterer, "_accepts_conversion_references", False) is not True:
+            from ThematicAtlases.runtime.conversion_records import materialized_records
+            options["jsons"] = jsons = materialized_records(jsons)
         result = self._filterer.filter_jsons(**options)
         if snapshot is not None and not snapshot.started:
             if theme is not None:

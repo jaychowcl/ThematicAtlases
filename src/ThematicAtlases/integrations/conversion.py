@@ -1,6 +1,6 @@
 """One MSC conversion, and one durable outcome, per requested study."""
 from contextlib import nullcontext
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from functools import lru_cache
 import hashlib
 from importlib.metadata import version
@@ -14,7 +14,8 @@ from meta_standards_converter.runtime_contracts import ResourceProfile, get_reso
 from meta_standards_converter.sources.contracts import request_metrics
 from ThematicAtlases.miniml_boundary import canonicalize_miniml_packages, checkpoint_packages, checkpoint_payload
 from ThematicAtlases.runtime.conversion_blocks import ABSENT, ConversionReceipt
-from ThematicAtlases.runtime.checkpoint import is_retryable_error
+from ThematicAtlases.runtime.conversion_records import SOURCE, materialized_records, package_header, projected_payload, references_enabled
+from ThematicAtlases.runtime.checkpoint import CheckpointStore, is_retryable_error
 from ThematicAtlases.runtime_contracts import safe_error_mapping
 from ThematicAtlases.repository_capabilities import RepositoryCapabilityRegistry
 
@@ -46,6 +47,7 @@ class MetadataConversionAdapter:
 
     def collect(self, records, store=None, *, cached_only=False):
         result = []
+        project = isinstance(store, CheckpointStore)
         for ordinal, record in enumerate(records):
             accession = str(record.get("datalink_id") or "").strip().upper()
             key = f"{self.repository}:{accession}"
@@ -58,6 +60,9 @@ class MetadataConversionAdapter:
                 scope = current_retry_scope(store)
                 state = metadata_work_state(saved, compatible=compatible, key=key, scope=scope)
                 if cached_only or state not in METADATA_ACTIONABLE:
+                    if compatible and project:
+                        result.extend(self._project(record, store, saved))
+                        continue
                     if compatible and bounded:
                         saved = store.get(STAGE, key)
                     result.extend(self.records(record, saved if compatible else None))
@@ -67,10 +72,20 @@ class MetadataConversionAdapter:
                 trigger = {"provider_recovery": "provider_recovery", "manual_retry": "manual"}.get(state, "collection")
                 previous = saved if compatible and has_packages(saved) else None
                 saved = self._convert(record, accession, key, ordinal, store, previous, trigger, bounded)
+                if project:
+                    result.extend(self._project(record, store, store.get(STAGE, key, summary=True)))
+                    continue
                 if bounded:
                     saved = store.get(STAGE, key)
                 result.extend(self.records(record, saved))
-        return result
+        return result if not project or references_enabled(store) else materialized_records(result)
+
+    def _project(self, record, store, saved):
+        source, payload, headers = projected_payload(store, saved)
+        rows = self._records(record, {**saved, "payload": payload}, headers)
+        for index, row in enumerate(rows):
+            row[SOURCE] = replace(source, index=index if headers else None)
+        return rows
 
     def _convert(self, record, accession, key, ordinal, store, previous, trigger, bounded):
         # Keep MSC's live object and serialized reader output in separate lifetimes.
@@ -125,8 +140,13 @@ class MetadataConversionAdapter:
                              error_type=error.get("error_type") if error else None,
                              failure_category=("transient" if status == "retryable_error" else "permanent") if error else None)
         if bounded:
+            # A retained pre-index payload may still require canonicalization on read.
+            index = {}
+            if isinstance(store, CheckpointStore) and not (previous and error):
+                index["package_headers"] = [package_header(package) for package in packages]
             store.put_conversion(key, ordinal, status, packages=packages, fields=fields, outcome=outcome,
-                                 last_failure=failure, provenance=provenance, **status_fields)
+                                 last_failure=failure, provenance=provenance,
+                                 **index, **status_fields)
             return
         payload = {**fields, "packages": packages}
         for name, value in (("outcome", outcome), ("last_failure", failure), ("provenance", provenance)):
@@ -139,7 +159,10 @@ class MetadataConversionAdapter:
     def records(self, record, saved):
         """Attach current discovery provenance; it is never cached with metadata."""
         payload = (saved or {}).get("payload") or {}
-        packages = checkpoint_packages(payload) or []
+        return self._records(record, saved, checkpoint_packages(payload) or [])
+
+    def _records(self, record, saved, packages):
+        payload = (saved or {}).get("payload") or {}
         base = {**record, "metadata_repository": self.repository, "metadata_source": "msc.convert"}
         if packages:
             partial = saved["status"] != "available" or payload.get("outcome", {}).get("completeness") != "complete"

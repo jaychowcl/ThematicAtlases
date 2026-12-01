@@ -129,7 +129,8 @@ class DevTraceWriter:
                      "publication_count": len(value.get("publication_texts", {}))}
         destination = self.directory / name
         with atomic_text_output(destination) as handle:
-            json.dump(value, handle, indent=2)
+            from .conversion_records import output_value
+            json.dump(output_value(value), handle, indent=2)
 
     def register_artifact(
         self,
@@ -141,14 +142,18 @@ class DevTraceWriter:
         path = self.directory / name
         if not path.exists() and not self.debug_snapshots and name in DEBUG_SNAPSHOTS:
             return 0
-        content = path.read_bytes()
+        with path.open("rb") as artifact:
+            digest = hashlib.sha256()
+            for block in iter(lambda: artifact.read(1024 * 1024), b""):
+                digest.update(block)
+            size = os.fstat(artifact.fileno()).st_size
         return self.run_store.register_artifact(
             self.directory.name,
             role,
             name,
             media_type,
-            hashlib.sha256(content).hexdigest(),
-            len(content),
+            digest.hexdigest(),
+            size,
         )
 
     def metadata(self, accessions: list[dict]) -> list[dict]:

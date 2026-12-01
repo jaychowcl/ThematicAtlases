@@ -150,9 +150,11 @@ class PublicationTextReviewer:
         )
 
     def publication_review_contexts(self, accessions: list[dict]) -> dict:
+        from ThematicAtlases.runtime.conversion_records import record_package
         contexts = {}
 
         for record in accessions:
+            metadata_entry_context = None
             for publication in record.get(PUBLICATIONS, []):
                 publication_ref = publication.get(PUBLICATION_TEXT_REF, "")
 
@@ -176,11 +178,13 @@ class PublicationTextReviewer:
                 if accession:
                     if accession not in context["accessions"]:
                         context["accessions"].append(accession)
-                context_coverage = {}
-                metadata = build_miniml_metadata_context(
-                    record.get("accession_metadata"), include_series_context=True,
-                    details_out=context_coverage,
-                )
+                if metadata_entry_context is None:
+                    context_coverage = {}
+                    metadata = build_miniml_metadata_context(
+                        record_package(record), include_series_context=True, details_out=context_coverage,
+                    )
+                    metadata_entry_context = metadata, context_coverage
+                metadata, context_coverage = metadata_entry_context
                 if accession:
                     status = str(record.get("metadata_status") or "pending")
                     if metadata:

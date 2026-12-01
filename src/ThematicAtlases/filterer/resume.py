@@ -1,5 +1,6 @@
 from __future__ import annotations
 from ThematicAtlases.runtime.views import CheckpointViews
+from ThematicAtlases.runtime.conversion_records import materialized_records, reference_scope
 
 from ThematicAtlases.integrations.magetab import SourceEvidenceCompatibilityError
 
@@ -288,23 +289,25 @@ class TracePublicationReviewResumer:
         )
         collector = self._collector_factory()
         metadata_summary = None
-        if collect_metadata:
-            accessions, metadata_summary = self._collect_snapshot_metadata(
-                collector=collector,
-                accessions=accessions,
-                repositories=manifest.get("metadata_repositories"),
-                store=store,
-                datalink_checkpoint_count=len(datalink_items),
-                datalink_row_count=len(datalink_rows),
-                continue_predicate=continue_snapshot_work,
-                item_timeout_seconds=metadata_item_timeout_seconds,
-            )
-        elif hasattr(collector, "available_accession_metadata"):
-            accessions = collector.available_accession_metadata(
-                jsons=accessions,
-                metadata_repositories=manifest.get("metadata_repositories"),
-                checkpoint_store=store,
-            )
+        compact = getattr(filterer, "_accepts_conversion_references", False) is True
+        with reference_scope(store if compact else None):
+            if collect_metadata:
+                accessions, metadata_summary = self._collect_snapshot_metadata(
+                    collector=collector,
+                    accessions=accessions,
+                    repositories=manifest.get("metadata_repositories"),
+                    store=store,
+                    datalink_checkpoint_count=len(datalink_items),
+                    datalink_row_count=len(datalink_rows),
+                    continue_predicate=continue_snapshot_work,
+                    item_timeout_seconds=metadata_item_timeout_seconds,
+                )
+            elif hasattr(collector, "available_accession_metadata"):
+                accessions = collector.available_accession_metadata(
+                    jsons=accessions,
+                    metadata_repositories=manifest.get("metadata_repositories"),
+                    checkpoint_store=store,
+                )
         if require_resolved_metadata:
             accessions = self._resolved_metadata_publications(
                 accessions=accessions,
@@ -399,7 +402,9 @@ class TracePublicationReviewResumer:
             metadata_summary["yielded_to_main"] = not main_allows_snapshot_work()
             for metric, previous in model_metrics_before.items():
                 metadata_summary[metric] = max(metrics_after[metric] - previous, 0)
-        return write_progress(reviewed_texts)
+        result = write_progress(reviewed_texts)
+        result["accessions"] = materialized_records(result["accessions"])
+        return result
 
     def _collect_snapshot_texts(
         self, eligible_publications, accessions, filterer, store, metadata_summary, counts,

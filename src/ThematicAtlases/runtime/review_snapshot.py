@@ -1,5 +1,5 @@
 """Ordered pre-filter membership and read-only review snapshots for current traces."""
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, ExitStack
 from functools import lru_cache
 import hashlib
 import json
@@ -9,6 +9,7 @@ import zlib
 from uuid import uuid4
 
 from . import conversion_blocks as blocks
+from .conversion_records import SOURCE, OutputRecords
 
 from ThematicAtlases.runtime.contracts import REVIEW_SNAPSHOT_FORMAT, validate_trace
 from ThematicAtlases.runtime.evidence import referenced_text
@@ -19,7 +20,7 @@ ARTIFACT = "resume_review_progress.json"
 
 def _roster_encoder(db, roster):
     @lru_cache(maxsize=1)
-    def source(attempt, key, logical_id):
+    def source(attempt, key, logical_id, include_payload=True):
         if attempt:
             return attempt, blocks.read_conversion(db, attempt)
         if not key or not logical_id:
@@ -31,7 +32,7 @@ def _roster_encoder(db, roster):
                 if not raw:
                     continue
                 value = json.loads(raw)
-                if value.get("attempt_id") != logical_id:
+                if (value.get("attempt_id") or hashlib.sha256(raw.encode()).hexdigest()) != logical_id:
                     continue
                 attempt = "inline-" + hashlib.sha256(raw.encode()).hexdigest()
                 known = db.execute("SELECT 1 FROM main.checkpoint_streams WHERE attempt=? AND stream='layout' "
@@ -43,14 +44,31 @@ def _roster_encoder(db, roster):
                                             outcome=fields.pop("outcome", blocks.ABSENT),
                                             last_failure=fields.pop("last_failure", blocks.ABSENT),
                                             schema="temp", attempt=attempt)
-                return attempt, value
+                return attempt, value if include_payload else None
         return None, None
 
     def encode(ordinal, record):
         receipt = record.get("metadata_conversion")
         fields = dict(record)
         ref = None
-        if isinstance(receipt, blocks.ConversionReceipt):
+        reference = fields.pop(SOURCE, None)
+        keys = list(fields)
+        if fields.get("metadata_alternatives"):
+            fields["metadata_alternatives"] = OutputRecords(fields["metadata_alternatives"])
+        if reference is not None:
+            attempt = reference.attempt
+            if attempt is None:
+                attempt, _ = source(None, reference.key, reference.legacy_version, False)
+            if not attempt:
+                raise ValueError(f"Missing immutable review source for {reference.key}")
+            ref = {"attempt": attempt, "index": reference.index, "receipt_keys": list(reference.receipt_keys)}
+            fields["metadata_conversion"] = {}
+            if reference.index is not None:
+                if reference.canonical:
+                    fields.pop("accession_metadata", None)
+                else:
+                    fields["accession_metadata"] = reference.package()
+        elif isinstance(receipt, blocks.ConversionReceipt):
             attempt, payload = source(receipt.attempt, receipt.key, receipt.get("attempt_id"))
             if attempt:
                 ref = {"attempt": attempt, "index": receipt.index}
@@ -62,11 +80,11 @@ def _roster_encoder(db, roster):
                     if fields["accession_metadata"] == payload["packages"][receipt.index]:
                         del fields["accession_metadata"]
         blocks.write_json(db, roster, f"accession/{ordinal}",
-                          {"keys": list(record), "fields": fields, "source": ref}, "temp")
+                          {"keys": keys, "fields": fields, "source": ref}, "temp")
     return encode
 
 
-def _roster_record(db, ordinal, record):
+def _roster_record(db, ordinal, record, resources=None):
     if not record.startswith(b"TA2:"):
         return json.loads(zlib.decompress(record))
     envelope = blocks.read_json(db, record[4:].decode("ascii"), f"accession/{ordinal}")
@@ -74,12 +92,19 @@ def _roster_record(db, ordinal, record):
     ref = envelope["source"]
     if ref:
         attempt = ref["attempt"]
-        receipt = blocks.read_conversion(db, attempt, with_packages=False)
+        receipt = (blocks.read_conversion(db, attempt, with_packages=False) if resources is None
+                   else resources.enter_context(blocks.streaming_receipt(db, attempt)))
         changes = fields["metadata_conversion"]
         fields["metadata_conversion"] = {k: changes[k] if k in changes else receipt[k] for k in ref["receipt_keys"]}
         if "accession_metadata" in envelope["keys"] and "accession_metadata" not in fields:
             fields["accession_metadata"] = blocks.read_json(db, attempt, f"package/{ref['index']}")
     return {key: fields[key] for key in envelope["keys"]}
+
+
+def _export_accessions(db):
+    for ordinal, raw in db.execute("SELECT ordinal,record FROM review_accessions ORDER BY ordinal"):
+        with ExitStack() as resources:
+            yield ordinal, _roster_record(db, ordinal, raw, resources)
 
 
 class ReviewSnapshot:
@@ -244,8 +269,7 @@ def export_review_snapshot(dev_out_dir, run_id, out):
         with atomic_text_output(dest) as stream:
             stream.write('{\n  "accessions": [')
             if state:
-                rows = db.execute("SELECT ordinal, record FROM review_accessions ORDER BY ordinal")
-                _write_entries(stream, ((i, _roster_record(db, i, data)) for i, data in rows))
+                _write_entries(stream, _export_accessions(db))
             stream.write('],\n  "publication_texts": {')
             if state:
                 expected = db.execute("SELECT count(*) FROM review_publications").fetchone()[0]

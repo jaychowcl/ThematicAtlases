@@ -25,6 +25,11 @@ class AtlasFilterer:
             publication_text_reviewer or PublicationTextReviewer()
         )
 
+    @property
+    def _accepts_conversion_references(self):
+        """Injected filters and context builders normally receive public records."""
+        return type(self) is AtlasFilterer and type(self._publication_text_reviewer) is PublicationTextReviewer
+
     def filter_jsons(
         self,
         jsons: dict | list[dict] | None = None,

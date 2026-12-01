@@ -1,8 +1,12 @@
 """Immutable conversion attempts and checksummed, independently compressed SQLite blocks."""
+from array import array
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
+from functools import lru_cache
 import hashlib
 import json
 import struct
+from tempfile import TemporaryFile
 from uuid import uuid4
 import zlib
 
@@ -220,7 +224,7 @@ def _receipt(value):
     return receipt
 
 
-def write_conversion(db, *, packages, fields, outcome=ABSENT, last_failure=ABSENT, schema="main", attempt=None):
+def write_conversion(db, *, packages, fields, outcome=ABSENT, last_failure=ABSENT, schema="main", attempt=None, package_headers=None):
     attempt = attempt or uuid4().hex
     pool = WarningPool(db, attempt, schema)
     paths, issues = [], {}
@@ -272,8 +276,12 @@ def write_conversion(db, *, packages, fields, outcome=ABSENT, last_failure=ABSEN
         for package in packages:
             write_json(db, attempt, f"package/{package_count}", package, schema)
             package_count += 1
-    write_json(db, attempt, "layout", {"body": body, "paths": paths,
-               "packages": package_count if packages is not ABSENT else None}, schema)
+    layout = {"body": body, "paths": paths, "packages": package_count if packages is not ABSENT else None}
+    if package_headers is not None:
+        if len(package_headers) != package_count:
+            raise ValueError("Checkpoint package index does not match package count")
+        layout["package_headers"] = package_headers
+    write_json(db, attempt, "layout", layout, schema)
     # Persist actionable causes separately. Only status scalars enter the normalized ledgers.
     item = {"status": "available", "payload": {"outcome": {"diagnostics": [
         {"provider_issue": issue} for issue in issues.values()]}, "next_retry_at": fields.get("next_retry_at")}}
@@ -318,3 +326,59 @@ def read_conversion(db, attempt, *, with_packages=True):
     if with_packages and layout["packages"] is not None:
         payload["packages"] = [read_json(db, attempt, f"package/{i}") for i in range(layout["packages"])]
     return payload
+
+
+@contextmanager
+def streaming_receipt(db, attempt):
+    """Expose the public receipt to a JSON encoder one diagnostic occurrence at a time."""
+    layout = read_json(db, attempt, "layout")
+    body = layout["body"]
+    with ExitStack() as resources:
+        @lru_cache(maxsize=1)
+        def warning_index():
+            # Ordinals can revisit any prior warning. Keep the bytes on disk and
+            # only one offset per distinct warning in memory for this export.
+            pool = resources.enter_context(TemporaryFile())
+            for block in read_blocks(db, attempt, "warnings"):
+                pool.write(block)
+            pool.seek(0)
+            offsets = array("Q", [0])
+            for line in pool:
+                if not line.endswith(b"\n"):
+                    raise ValueError(f"Unterminated diagnostic in {attempt}")
+                offsets.append(offsets[-1] + len(line))
+            return pool, offsets
+
+        class Occurrences(list):
+            def __init__(self, stream):
+                self.stream = stream
+                row = db.execute("SELECT size FROM checkpoint_streams WHERE attempt=? AND stream=?",
+                                 (attempt, stream)).fetchone()
+                if row is None or row[0] % INDEX.size:
+                    raise ValueError(f"Invalid diagnostic references in {attempt}/{stream}")
+                self.count = row[0] // INDEX.size
+                if not self.count:
+                    # JSONEncoder skips iteration over empty lists.
+                    for _ in read_blocks(db, attempt, stream):
+                        raise ValueError(f"Invalid empty diagnostic stream in {attempt}")
+
+            def __len__(self):
+                return self.count
+
+            def __iter__(self):
+                pool, offsets = warning_index()
+                for block in read_blocks(db, attempt, self.stream):
+                    if len(block) % INDEX.size:
+                        raise ValueError(f"Truncated diagnostic references in {attempt}")
+                    for (ordinal,) in INDEX.iter_unpack(block):
+                        if ordinal >= len(offsets) - 1:
+                            raise ValueError(f"Invalid diagnostic reference in {attempt}")
+                        pool.seek(offsets[ordinal])
+                        yield json.loads(pool.read(offsets[ordinal + 1] - offsets[ordinal]))
+
+        for i, path in enumerate(layout["paths"]):
+            parent = body
+            for key in path[:-1]:
+                parent = parent[key]
+            parent[path[-1]] = Occurrences(f"refs/{i}")
+        yield body

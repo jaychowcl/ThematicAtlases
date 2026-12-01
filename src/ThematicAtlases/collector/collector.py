@@ -134,9 +134,10 @@ class AtlasCollector:
             )
             self._set_pipeline_stage(checkpoint_store, "metadata", "complete")
             if stop_after == "metadata":
+                from ThematicAtlases.runtime.conversion_records import materialized_records
                 raise AtlasStagePause(
                     "metadata",
-                    {"accessions": result, "publication_texts": {}},
+                    {"accessions": materialized_records(result), "publication_texts": {}},
                 )
         else:
             logger.info("Atlas collect_jsons progress stage=skip-accession-metadata")

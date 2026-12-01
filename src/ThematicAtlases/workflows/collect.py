@@ -396,18 +396,20 @@ class CollectDatasetsWorkflow:
             })
             checkpoint_store.validate_fingerprint(fingerprint_configuration)
         logger.info("Atlas collect_datasets progress stage=collect-accessions")
-        accessions = context._collect_jsons(
-            query=query,
-            file=file,
-            out=None,
-            metadata_repositories=metadata_repositories,
-            max_publications=max_publications,
-            max_publications_per_query=max_publications_per_query,
-            collect_metadata=collect_metadata and not review_before_metadata,
-            scrape_fulltext_accessions=scrape_fulltext_accessions,
-            checkpoint_store=checkpoint_store,
-            stop_after=stop_after,
-        )
+        from ThematicAtlases.runtime.conversion_records import reference_scope
+        with reference_scope(checkpoint_store):
+            accessions = context._collect_jsons(
+                query=query,
+                file=file,
+                out=None,
+                metadata_repositories=metadata_repositories,
+                max_publications=max_publications,
+                max_publications_per_query=max_publications_per_query,
+                collect_metadata=collect_metadata and not review_before_metadata,
+                scrape_fulltext_accessions=scrape_fulltext_accessions,
+                checkpoint_store=checkpoint_store,
+                stop_after=stop_after,
+            )
         accessions, unsupported_accessions = partition_unsupported_accessions(
             accessions
         )
@@ -456,6 +458,10 @@ class CollectDatasetsWorkflow:
             _review_trace=_trace_writer,
             _checkpoint_store=checkpoint_store,
         )
+        # Collection's public return is ordinary, independently editable JSON.
+        from ThematicAtlases.runtime.conversion_records import materialized_records
+        if "accessions" in result:
+            result["accessions"] = materialized_records(result["accessions"])
         if checkpoint_store is not None:
             checkpoint_store.set_meta(
                 "pipeline_position",

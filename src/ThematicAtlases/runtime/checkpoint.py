@@ -505,7 +505,7 @@ class CheckpointStore:
             prepare_block_format(self.path.parent)
             self._inline_trace = False
 
-    def put_conversion(self, key, ordinal, status, *, packages, fields, outcome=blocks.ABSENT,
+    def put_conversion(self, key, ordinal, status, *, packages, fields, package_headers=None, outcome=blocks.ABSENT,
                        last_failure=blocks.ABSENT, provenance=blocks.ABSENT, error=None,
                        error_type=None, failure_category=None):
         if status not in CHECKPOINT_STATUSES:
@@ -517,7 +517,7 @@ class CheckpointStore:
             with self._lock, self._connection() as db:
                 db.execute("BEGIN IMMEDIATE")
                 marker = blocks.write_conversion(db, packages=packages, fields=fields, outcome=outcome,
-                                                 last_failure=last_failure)
+                                                 last_failure=last_failure, package_headers=package_headers)
                 columns = {"error": error, "error_type": error_type, "failure_category": failure_category}
                 for name, value in columns.items():
                     if isinstance(value, str) and len(value) > blocks.BLOCK_SIZE // 4:

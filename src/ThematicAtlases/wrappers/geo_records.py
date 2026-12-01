@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from ThematicAtlases.wrappers.metadata_records import merge_metadata_evidence
+from ThematicAtlases.runtime.conversion_records import SOURCE
 
 
 logger = logging.getLogger("ThematicAtlases.wrappers.geo")
@@ -102,14 +103,17 @@ class GEORecordPolicy:
             gse_accession = str(record.get("datalink_id", "")).strip().upper()
             if not gse_accession:
                 continue
-            if gse_accession not in record_index:
+            is_new = gse_accession not in record_index
+            if is_new:
                 record_index[gse_accession] = len(records)
                 publication_keys[gse_accession] = set()
                 original_datalink_keys[gse_accession] = set()
                 records.append({**record, "publications": [], "original_datalinks": []})
             else:
                 duplicate_rows += 1
-            target_record = merge_metadata_evidence(records[record_index[gse_accession]], record)
+            target_record = records[record_index[gse_accession]]
+            if not is_new or SOURCE not in record:
+                target_record = merge_metadata_evidence(target_record, record)
             records[record_index[gse_accession]] = target_record
             for key in ("discovery_sources", "discovery_evidence", "verified_accession_aliases"):
                 values = list(target_record.get(key) or [])

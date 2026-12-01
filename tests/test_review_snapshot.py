@@ -54,6 +54,57 @@ def collect(trace, filterer, reviewer, refs=("2","1","3","4")):
                                   review_filter="not_relevant", prune_accessions=True, _trace_writer=trace)
 
 
+def test_checkpointed_atlas_keeps_full_receipts_out_of_review_and_restores_public_output(tmp_path, monkeypatch):
+    from support.metadata_conversion import Converter, outcome
+    from ThematicAtlases.integrations.conversion import MetadataConversionAdapter
+    from ThematicAtlases.runtime import conversion_blocks as blocks
+
+    trace = DevTraceWriter(str(tmp_path), "compact-review", {"debug_snapshots": False})
+    adapter = MetadataConversionAdapter("geo", converter=Converter(outcome("GSE1"), outcome("GSE2")))
+    reviewer = Reviewer()
+    full_read = blocks.read_conversion
+    reads = []
+
+    def observe_read(*args, **kwargs):
+        reads.append(len(reviewer.calls))
+        return full_read(*args, **kwargs)
+
+    class Converted(Collector):
+        def collect_jsons(self, *, checkpoint_store, **kwargs):
+            return adapter.collect(super().collect_jsons(**kwargs), checkpoint_store)
+
+    monkeypatch.setattr(blocks, "read_conversion", observe_read)
+    atlas = Atlas(metadata={}, collector=Converted(("1", "2")), filterer=AtlasFilterer())
+    result = atlas.collect_datasets(query=["fibrosis"], theme="fibrosis", reviewer=reviewer,
+                                    review_filter="not_relevant", prune_accessions=True, _trace_writer=trace)
+    assert reads == [2]
+    assert [item["dataset_id"] for item in result["datasets"]] == ["GSE1"]
+    assert "_atlas_conversion_reference" not in json.dumps(result)
+    monkeypatch.setattr(blocks, "read_conversion", lambda *a, **kw: pytest.fail("export expanded diagnostics"))
+    _, saved = export(trace, tmp_path / "snapshot.json")
+    assert [record["datalink_id"] for record in saved["accessions"]] == ["GSE1", "GSE2"]
+    assert all("diagnostics" in record["metadata_conversion"]["outcome"] for record in saved["accessions"])
+
+
+def test_injected_filter_receives_complete_public_metadata(tmp_path):
+    from support.metadata_conversion import Converter, outcome
+    from ThematicAtlases.integrations.conversion import MetadataConversionAdapter
+    from ThematicAtlases.runtime.conversion_records import reference_scope
+
+    store = CheckpointStore(tmp_path / "state.sqlite")
+    adapter = MetadataConversionAdapter("geo", converter=Converter(outcome("GSE1")))
+    with reference_scope(store):
+        rows = adapter.collect([{"datalink_id": "GSE1"}], store)
+    expected = adapter.collect([{"datalink_id": "GSE1"}], store)
+
+    class CustomFilter:
+        def filter_jsons(self, *, jsons, **options):
+            assert jsons == expected
+            return {"accessions": jsons}
+
+    assert Atlas(metadata={}, filterer=CustomFilter())._filter_jsons(jsons=rows)["accessions"] == expected
+
+
 def test_compatible_supplied_review_is_durable_and_reused(tmp_path):
     owner, reviewer = PublicationTextReviewer(), Reviewer()
     options = dict(contexts={"1": {"accessions": ["GSE1"]}}, theme="fibrosis", reviewer=reviewer)
