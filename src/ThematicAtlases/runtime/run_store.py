@@ -449,6 +449,25 @@ class AtlasRunStore:
             ).fetchall()
         return [self._decoded(row, "detail_json") for row in rows]
 
+    def metadata_imports_since_resume(self, run_id: str) -> dict[str, str]:
+        """Return versioned conversion attempts imported since the last resume started."""
+        with self._connection() as connection:
+            rows = connection.execute(
+                """SELECT detail_json FROM run_events
+                   WHERE run_id=? AND event_type='metadata_checkpoint_imported'
+                     AND sequence > (SELECT COALESCE(MAX(sequence), 0) FROM run_events
+                                     WHERE run_id=? AND event_type='resume_started')
+                   ORDER BY sequence""", (run_id, run_id))
+            result = {}
+            for row in rows:
+                studies = json.loads(row[0]).get("studies", {})
+                if not isinstance(studies, dict):
+                    continue
+                for key, evidence in studies.items():
+                    if isinstance(evidence, dict) and isinstance(evidence.get("target_attempt"), str):
+                        result[key] = evidence["target_attempt"]
+        return result
+
     def register_artifact(
         self,
         run_id: str,

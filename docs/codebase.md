@@ -65,6 +65,10 @@ reasons; scientific disagreements and warning text never select retries.
 implicit published-run discovery and resume. Selection snapshots the current
 attempt, honors cooldowns and uses existing item locks. Each study is attempted
 at most once per resume call; a newer concurrent attempt takes precedence.
+The first resume after a verified checkpoint import reuses each matching
+available storage attempt and records its identifier in the resume event.
+An explicitly requested retry takes priority. Subsequent resumes evaluate the
+original provider issues under the usual recovery policy.
 Partial packages remain usable during failures. A completed retry clears the
 reasons, while a failed retry records its own reasons without borrowing stale
 ones. Source/settings hashes remain mandatory for checkpoint reuse. Legacy

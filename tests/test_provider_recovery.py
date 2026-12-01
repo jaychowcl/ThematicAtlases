@@ -39,6 +39,35 @@ def test_ordinary_resume_recovers_published_partial_without_explicit_selection(t
     assert store.history('metadata_conversion', 'geo:GSE1')
 
 
+@pytest.mark.parametrize("selection", ["imported", "different_attempt", "manual"])
+def test_resume_reuses_freshly_imported_attempt_once(tmp_path, selection):
+    from support.checkpoint_workflow import components
+    from ThematicAtlases.runtime.run_store import AtlasRunStore
+
+    atlas, _, converter, _, _ = components()
+    converter.outcomes = iter([partial(), outcome("GSE1")])
+    atlas.create_atlas(query=["fibrosis"], theme="fibrosis", generate_queries=False,
+                       dev_trace=True, dev_out_dir=str(tmp_path))
+    trace = next(p for p in tmp_path.iterdir() if (p / "00_run_manifest.json").exists())
+    store = CheckpointStore(trace / "atlas_run.sqlite3")
+    runs = AtlasRunStore(store.path)
+    key = "geo:GSE1"
+    attempt = store.get("metadata_conversion", key, summary=True)["storage_attempt"]
+    runs.record_event(trace.name, "metadata_checkpoint_imported", detail={
+        "studies": {key: {"target_attempt": "unrelated" if selection == "different_attempt" else attempt}}})
+    kwargs = {"retry_items": {"metadata_conversion": [key]}} if selection == "manual" else {}
+    atlas.resume(dev_out_dir=str(tmp_path), **kwargs)
+    if selection == "imported":
+        assert len(converter.calls) == 1
+        assert store.retry_report()["automatic_retry_count"] == 1
+        event = [e for e in runs.events(trace.name) if e["event_type"] == "resume_started"][-1]
+        assert event["detail_json"]["reused_imported_attempts"] == {key: attempt}
+        assert key not in event["detail_json"]["provider_retries"]
+        atlas.resume(dev_out_dir=str(tmp_path))
+    assert len(converter.calls) == 2
+    assert store.retry_report()["automatic_retry_count"] == 0
+
+
 @pytest.mark.parametrize('cooling,recovered', [(True,False),(False,True)])
 def test_cooldowns_and_recovered_issues_are_not_retried(tmp_path, cooling, recovered):
     from ThematicAtlases.runtime.metadata_recovery import metadata_retry_scope

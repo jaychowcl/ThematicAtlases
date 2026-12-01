@@ -66,10 +66,12 @@ class RetryScope:
     store_path: str
     selected: dict
     attempted: set = field(default_factory=set)
+    completed_imports: dict = field(default_factory=dict)
 
     def allows(self, key, saved):
         return (key not in self.attempted and key in self.selected
                 and self.selected[key] == _version(saved)
+                and self.completed_imports.get(key) != self.selected[key]
                 and has_provider_retry(saved) and retry_at(saved) <= time.time())
 
     def stale(self, key, saved):
@@ -81,10 +83,24 @@ def current_retry_scope(store):
     return scope if store is not None and scope is not None and scope.store_path == str(store.path) else None
 
 
+def resume_metadata_selection(store, imported):
+    """Partition current attempts between fresh imports and ordinary provider recovery."""
+    reused_imports, provider_retries = {}, []
+    for item in store.items("metadata_conversion", summary=True):
+        key, attempt = item["key"], item.get("storage_attempt")
+        if (attempt and imported.get(key) == attempt and item["status"] == "available"
+                and item.get("error_type") != "ManualRetry"):
+            reused_imports[key] = attempt
+        elif has_provider_retry(item):
+            provider_retries.append(key)
+    return reused_imports, provider_retries
+
+
 @contextmanager
-def metadata_retry_scope(store):
+def metadata_retry_scope(store, *, completed_imports=None):
     scope = RetryScope(str(store.path), {item['key']: _version(item)
-        for item in store.items('metadata_conversion', summary=True) if has_provider_retry(item)})
+        for item in store.items('metadata_conversion', summary=True) if has_provider_retry(item)},
+        completed_imports=completed_imports or {})
     token = _active.set(scope)
     try:
         yield scope

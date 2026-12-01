@@ -4,7 +4,7 @@ from ThematicAtlases.pipeline import AtlasStagePause, validate_stop_after
 from ThematicAtlases.trace import DevTraceWriter
 from ThematicAtlases.runtime.contracts import validate_trace
 from ThematicAtlases.runtime.views import CheckpointViews
-from ThematicAtlases.runtime.metadata_recovery import metadata_retry_scope, has_provider_retry
+from ThematicAtlases.runtime.metadata_recovery import metadata_retry_scope, resume_metadata_selection
 
 
 class ResumeAtlasWorkflow:
@@ -39,8 +39,9 @@ class ResumeAtlasWorkflow:
         if manifest.get("workflow_checkpoint_contract") == "2.0":
             store.prepare_block_format()
             manifest = validate_trace(directory)
-        provider_retries = [i['key'] for i in store.items('metadata_conversion', summary=True) if has_provider_retry(i)]
-        if not any((retry_stages, retry_items, retry_degraded_stages, review_decisions, provider_retries)):
+        imported = trace.run_store.metadata_imports_since_resume(directory.name)
+        reused_imports, provider_retries = resume_metadata_selection(store, imported)
+        if not any((retry_stages, retry_items, retry_degraded_stages, review_decisions, provider_retries, reused_imports)):
             paused = context._already_completed_pause(trace, stop_after)
             if paused is not None:
                 return paused
@@ -48,7 +49,8 @@ class ResumeAtlasWorkflow:
         trace.run_store.record_event(directory.name, 'resume_started', detail={
             'retry_stages': list(retry_stages or ()), 'retry_items': retry_items or {},
             'retry_degraded_stages': list(retry_degraded_stages or ()), 'stop_after': stop_after,
-            'provider_retries': provider_retries})
+            'provider_retries': provider_retries,
+            **({'reused_imported_attempts': reused_imports} if reused_imports else {})})
         context._reconcile_checkpoint_contracts(store)
         output = out if out is not None else manifest.get('atlas_out')
         options = {name: manifest[name] for name in (
@@ -65,7 +67,7 @@ class ResumeAtlasWorkflow:
         # Discovery reconstruction and cached metadata/text/review operations are
         # shared with create, so ordering, filtering and pruning cannot diverge.
         try:
-            with metadata_retry_scope(store):
+            with metadata_retry_scope(store, completed_imports=reused_imports):
                 datasets = context._collect_for_internal(options)
         except AtlasStagePause as pause:
             return context._pause_at_stage(trace=trace, stage=pause.stage, result=pause.result)
