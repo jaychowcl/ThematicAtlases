@@ -289,6 +289,9 @@ class CollectDatasetsWorkflow:
         trace_run_id = (
             _trace_writer.directory.name if _trace_writer is not None else None
         )
+        if checkpoint_store is not None and getattr(context, '_required_sample_taxon', None) is not None:
+            from ThematicAtlases.runtime.conversion_scope import policy_taxon
+            policy_taxon(checkpoint_store, context._required_sample_taxon, initialize=True)
         if generate_queries or (
             _thematic_review and theme is not None and not stop_before_review
         ):

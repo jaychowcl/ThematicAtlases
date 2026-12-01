@@ -518,6 +518,9 @@ class CheckpointStore:
                 db.execute("BEGIN IMMEDIATE")
                 marker = blocks.write_conversion(db, packages=packages, fields=fields, outcome=outcome,
                                                  last_failure=last_failure, package_headers=package_headers)
+                if marker['has_provider_retry']:
+                    from .ena_repairs import register
+                    register(db,key,marker,packages)
                 columns = {"error": error, "error_type": error_type, "failure_category": failure_category}
                 for name, value in columns.items():
                     if isinstance(value, str) and len(value) > blocks.BLOCK_SIZE // 4:
@@ -1189,6 +1192,8 @@ class CheckpointStore:
         if blocks.is_marker(payload):
             attempt = payload["attempt"]
             item["storage_attempt"] = attempt
+            if payload.get('ena_origin'):
+                item['ena_origin'] = payload['ena_origin']
             for name in payload.get("external_columns", []):
                 if item.get(name) == f"checkpoint:{attempt}/{name}" and (report or not summary):
                     item[name] = blocks.read_json(connection, attempt, name)
@@ -1197,8 +1202,16 @@ class CheckpointStore:
                 return item
             item.update(package_count=payload["package_count"], has_provider_retry=payload["has_provider_retry"],
                         retry_at=payload["retry_at"])
+            if item.get('ena_origin'):
+                from .ena_repairs import due_at
+                due = due_at(connection,item['ena_origin'])
+                if due is None:
+                    item.pop('ena_origin')
+                    item['has_provider_retry'] = payload.get('other_provider_retry',False)
+                else:
+                    item['retry_at'] = due
             item["payload"] = {"input_hash": payload["input_hash"], "outcome": {"completeness": payload["completeness"]}}
-            if report and has_provider_retry(item):
+            if report and payload["has_provider_retry"]:
                 item["provider_issues"] = blocks.read_json(connection, attempt, "issues")
         elif summary:
             issues = retryable_provider_issues(item)

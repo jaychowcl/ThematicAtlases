@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 from uuid import uuid4
 from ThematicAtlases.runtime.metadata_recovery import current_retry_scope, has_packages, metadata_work_state, METADATA_ACTIONABLE
+from ThematicAtlases.runtime import conversion_scope
 
 from meta_standards_converter.converters import Converter, PreparationPolicy, RuntimeOptions
 from meta_standards_converter.runtime_contracts import ResourceProfile, get_resource_profile
@@ -34,8 +35,9 @@ def conversion_identity():
 
 
 class MetadataConversionAdapter:
-    def __init__(self, repository, *, converter=None, resource_profile="standard", enrichment="standard"):
+    def __init__(self, repository, *, converter=None, resource_profile="standard", enrichment="standard", required_sample_taxon=None):
         self.repository = repository
+        self.required_sample_taxon = conversion_scope.policy_taxon(None, required_sample_taxon)
         self.converter = converter if converter is not None else Converter()
         self.profile = resource_profile if isinstance(resource_profile, ResourceProfile) else get_resource_profile(resource_profile)
         self.settings = {"out_type": "json", "enrichment": enrichment, "expand_studies": True,
@@ -48,6 +50,7 @@ class MetadataConversionAdapter:
     def collect(self, records, store=None, *, cached_only=False):
         result = []
         project = isinstance(store, CheckpointStore)
+        taxon = conversion_scope.policy_taxon(store, self.required_sample_taxon, initialize=not cached_only)
         for ordinal, record in enumerate(records):
             accession = str(record.get("datalink_id") or "").strip().upper()
             key = f"{self.repository}:{accession}"
@@ -56,7 +59,12 @@ class MetadataConversionAdapter:
                 saved = None
                 if store is not None:
                     saved = store.get(STAGE, key, summary=True) if bounded else store.get(STAGE, key)
-                compatible = ((saved or {}).get("payload") or {}).get("input_hash") == self.input_hash
+                decision = conversion_scope.decision_for(store, key, taxon)
+                if conversion_scope.is_exclusion(decision, taxon):
+                    if not cached_only:
+                        conversion_scope.save_screen(store, key, ordinal, decision, record)
+                    continue
+                compatible = conversion_scope.compatible(store, key, saved, self.input_hash)
                 scope = current_retry_scope(store)
                 state = metadata_work_state(saved, compatible=compatible, key=key, scope=scope)
                 if cached_only or state not in METADATA_ACTIONABLE:
@@ -69,9 +77,21 @@ class MetadataConversionAdapter:
                     continue
                 if scope:
                     scope.attempted.add(key)
+                if state == 'provider_recovery' and saved.get('ena_origin') and project:
+                    from ThematicAtlases.runtime.ena_repairs import repair
+                    repair(store,key,saved,lambda request,runs: self.converter.retry_ena_file_report(
+                        request,runs,resource_profile=self.profile))
+                    result.extend(self._project(record,store,store.get(STAGE,key,summary=True)))
+                    continue
                 trigger = {"provider_recovery": "provider_recovery", "manual_retry": "manual"}.get(state, "collection")
                 previous = saved if compatible and has_packages(saved) else None
-                saved = self._convert(record, accession, key, ordinal, store, previous, trigger, bounded)
+                converter = self.converter
+                if taxon:
+                    decision, converter = converter.screen_sample_taxon(accession, taxon, resource_profile=self.profile)
+                    conversion_scope.save_screen(store, key, ordinal, decision, record)
+                    if conversion_scope.is_exclusion(decision, taxon):
+                        continue
+                saved = self._convert(record, accession, key, ordinal, store, previous, trigger, bounded, converter)
                 if project:
                     result.extend(self._project(record, store, store.get(STAGE, key, summary=True)))
                     continue
@@ -87,14 +107,14 @@ class MetadataConversionAdapter:
             row[SOURCE] = replace(source, index=index if headers else None)
         return rows
 
-    def _convert(self, record, accession, key, ordinal, store, previous, trigger, bounded):
+    def _convert(self, record, accession, key, ordinal, store, previous, trigger, bounded, converter):
         # Keep MSC's live object and serialized reader output in separate lifetimes.
         fields = checkpoint_payload([], checkpoint_version=1, input_hash=self.input_hash, settings=self.settings)
         packages = fields.pop("packages")
         outcome = failure = provenance = ABSENT
         error = None
         try:
-            batch = self.converter.convert(
+            batch = converter.convert(
                 accession, out_type="json",
                 preparation=PreparationPolicy(enrichment=self.settings["enrichment"], expand_studies=True),
                 runtime=RuntimeOptions(resource_profile=self.profile),

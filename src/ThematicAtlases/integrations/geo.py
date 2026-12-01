@@ -30,6 +30,7 @@ class GEOWrapper:
         resource_overrides=None,
         record_policy: GEORecordPolicy | None = None,
         enrich_metadata: bool = True,
+        required_sample_taxon=None,
         converter=None,
     ):
         self.resource_profile = (
@@ -73,7 +74,8 @@ class GEOWrapper:
         self._record_policy = record_policy or GEORecordPolicy()
         self._enrich_metadata = bool(enrich_metadata)
 
-        self._conversion = MetadataConversionAdapter("geo", converter=converter, resource_profile=self.resource_profile, enrichment="standard" if enrich_metadata else "off")
+        self._conversion = MetadataConversionAdapter("geo", converter=converter, resource_profile=self.resource_profile,
+            enrichment="standard" if enrich_metadata else "off", required_sample_taxon=required_sample_taxon)
 
     def _resolve_records(self, jsons, checkpoint_store=None, *, cached_only=False):
         records = []

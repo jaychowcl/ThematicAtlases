@@ -87,6 +87,7 @@ class Atlas:
         ncbi_tool: str = "ThematicAtlases",
         ncbi_email: str | None = None,
         debug_snapshots: bool = False,
+        required_sample_taxon: int | None = None,
     ):
         initialize_atlas(
             self,
@@ -113,6 +114,7 @@ class Atlas:
             ncbi_tool=ncbi_tool,
             ncbi_email=ncbi_email,
             debug_snapshots=debug_snapshots,
+            required_sample_taxon=required_sample_taxon,
         )
 
     @workflow_activity

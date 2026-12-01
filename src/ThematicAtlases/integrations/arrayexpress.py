@@ -7,11 +7,12 @@ class ArrayExpressWrapper:
     metadata_handler_status = "supported"
     PREFIXES = ("E-MTAB-", "E-GEOD-", "E-MEXP-")
 
-    def __init__(self, source_resolver=None, parser=None, resource_profile="standard", resource_overrides=None, *, converter=None):
+    def __init__(self, source_resolver=None, parser=None, resource_profile="standard", resource_overrides=None, *, converter=None, required_sample_taxon=None):
         if source_resolver is not None or parser is not None:
             raise ValueError("inject converter= instead of source_resolver/parser; TA checkpoints whole MSC conversions")
         self.resource_profile = get_resource_profile(resource_profile, overrides=resource_overrides)
-        self._conversion = MetadataConversionAdapter("arrayexpress", converter=converter, resource_profile=self.resource_profile)
+        self._conversion = MetadataConversionAdapter("arrayexpress", converter=converter, resource_profile=self.resource_profile,
+                                                    required_sample_taxon=required_sample_taxon)
 
     @property
     def provider_attempts(self):

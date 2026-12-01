@@ -30,8 +30,8 @@ Use `--query <keyword>` when the id is unknown.
   title: [Completed-work checkpoint contract 2.1](codebase.md#workflow-checkpoints-v2)
   anchor: workflow-checkpoints-v2
   recovery: Structured MSC provider_issue reasons, verified ENA fallback, terminal BioStudies access denial, valid partial output, automatic partial-study resume, verified checkpoint import reuse, cooldowns, latest-attempt selection and manual recovery.
-  purpose: Current whole-conversion recovery, combined text/extraction, read-only SQLite reconstruction, partial retries, trace admission and worker roots.
-  keywords: Converter.convert, metadata_conversion, checkpoint_blocks, checkpoint_streams, immutable attempts, checkpoint-backed collection, package identity, bounded collector memory, 4 MiB, ordered diagnostic references, debug_snapshots, pre-filter review snapshots, export-review-snapshot, publication_text, text_ref, pipeline_position, partial metadata, migration required, forks, benchmarks, golden fixtures, stale review inputs, active queries, pagination caps, canonical fingerprints, activity lock, terminal worker eligibility, degraded retry
+  purpose: Sample species screening, targeted ENA file-report recovery, trace-bound converter compatibility, combined text/extraction, read-only SQLite reconstruction, partial retries, trace admission and worker roots.
+  keywords: Converter.convert, metadata_conversion, checkpoint_blocks, checkpoint_streams, immutable attempts, checkpoint-backed collection, package identity, bounded collector memory, 4 MiB, ordered diagnostic references, debug_snapshots, pre-filter review snapshots, export-review-snapshot, publication_text, text_ref, pipeline_position, partial metadata, required_sample_taxon, species_screen, ENA file report, migration required, forks, benchmarks, golden fixtures, stale review inputs, active queries, pagination caps, canonical fingerprints, activity lock, terminal worker eligibility, degraded retry
 
 ## Canonical architecture routes
 

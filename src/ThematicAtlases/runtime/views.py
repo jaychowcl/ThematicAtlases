@@ -133,6 +133,10 @@ class CheckpointViews:
                     result.append(item)
                     continue
                 accession = str(item.get('datalink_id') or '').upper()
+                from .conversion_scope import policy_taxon, is_exclusion, decision_for
+                taxon = policy_taxon(self.store)
+                if is_exclusion(decision_for(self.store, f'{repository}:{accession}', taxon), taxon):
+                    continue
                 saved = self.store.get('metadata_conversion', f'{repository}:{accession}')
                 adapter = MetadataConversionAdapter(repository, converter=object())
                 result.extend(adapter.records(item, saved))

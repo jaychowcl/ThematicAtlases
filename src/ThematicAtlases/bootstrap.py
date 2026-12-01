@@ -77,9 +77,12 @@ def initialize_atlas(
     ncbi_tool: str = "ThematicAtlases",
     ncbi_email: str | None = None,
     debug_snapshots: bool = False,
+    required_sample_taxon: int | None = None,
 ):
     atlas.metadata = metadata
     atlas._debug_snapshots = bool(debug_snapshots)
+    from ThematicAtlases.runtime.conversion_scope import policy_taxon
+    atlas._required_sample_taxon = policy_taxon(None, required_sample_taxon)
     atlas._resource_profile = (
         resource_profile.with_overrides(resource_overrides)
         if isinstance(resource_profile, ResourceProfile) and resource_overrides
@@ -96,6 +99,7 @@ def initialize_atlas(
     )
     factory = AtlasRuntimeFactory(
         resource_profile=atlas._resource_profile,
+        required_sample_taxon=required_sample_taxon,
         capability_registry=atlas._capability_registry,
         epmc_wrapper_factory=epmc_wrapper_factory,
         metadata_handlers=metadata_handlers,
@@ -150,7 +154,7 @@ class AtlasRuntimeFactory:
         resource_overrides=None, metadata_repositories=None,
         epmc_wrapper_factory=None, metadata_handlers=None, reviewer_factory=None,
         capability_registry=None, ncbi_api_key=None, ncbi_tool='ThematicAtlases',
-        ncbi_email=None,
+        ncbi_email=None, required_sample_taxon=None,
     ):
         self.resource_profile = (
             resource_profile.with_overrides(resource_overrides)
@@ -160,15 +164,18 @@ class AtlasRuntimeFactory:
         )
         self.capability_registry = capability_registry or RepositoryCapabilityRegistry()
         self.metadata_repositories = metadata_repositories
+        from ThematicAtlases.runtime.conversion_scope import policy_taxon
+        self.required_sample_taxon = policy_taxon(None,required_sample_taxon)
         self.reviewer_factory = reviewer_factory
         self.epmc_wrapper_factory = epmc_wrapper_factory or _configured_factory(
             EuropePMCWrapper, resource_profile=self.resource_profile,
             ncbi_api_key=ncbi_api_key, ncbi_tool=ncbi_tool, ncbi_email=ncbi_email,
         )
         self.metadata_handlers = dict(metadata_handlers) if metadata_handlers is not None else {
-            'arrayexpress': _configured_factory(ArrayExpressWrapper, resource_profile=self.resource_profile),
+            'arrayexpress': _configured_factory(ArrayExpressWrapper, resource_profile=self.resource_profile,
+                                               required_sample_taxon=required_sample_taxon),
             'geo': _configured_factory(GEOWrapper, resource_profile=self.resource_profile,
-                                       api_key=ncbi_api_key, tool=ncbi_tool, email=ncbi_email),
+                                       api_key=ncbi_api_key, tool=ncbi_tool, email=ncbi_email, required_sample_taxon=required_sample_taxon),
         }
 
     def build_collector(self):
@@ -219,6 +226,7 @@ class AtlasRuntimeFactory:
             'resource_profile': self.resource_profile,
             'capability_registry': self.capability_registry,
             'metadata_repositories': self.metadata_repositories,
+            'required_sample_taxon': self.required_sample_taxon,
             'epmc_wrapper_factory': self.epmc_wrapper_factory,
             'metadata_handlers': self.metadata_handlers,
         }

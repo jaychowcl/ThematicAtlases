@@ -333,13 +333,18 @@ class TraceStageWorker:
         key = self._metadata_key(accession)
         stage = self._metadata_stage(accession)
         saved = store.get(stage, key, summary=True)
+        if stage == "metadata_conversion":
+            from ThematicAtlases.runtime import conversion_scope
+            taxon = conversion_scope.policy_taxon(store)
+            if conversion_scope.is_exclusion(conversion_scope.decision_for(store, key, taxon), taxon):
+                return 'species_excluded'
         if stage == "metadata_conversion" and hasattr(collector, "metadata_handler"):
             repository = collector.metadata_repository(accession, self._manifest_repositories(store.path.parent))
             if repository:
                 handler = collector.metadata_handler(repository)
                 conversion = getattr(handler, "_conversion", None)
                 if conversion is not None:
-                    compatible = bool(saved and (saved.get("payload") or {}).get("input_hash") == conversion.input_hash)
+                    compatible = conversion_scope.compatible(store, key, saved, conversion.input_hash)
                     return metadata_work_state(saved, compatible=compatible, key=key,
                                                scope=current_retry_scope(store), allow_provider_recovery=True)
         available = getattr(collector, 'available_accession_metadata', None)

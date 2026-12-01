@@ -57,6 +57,17 @@ content hash, full review-input hash and decision, rather than another body.
 
 ### MSC interface and failures
 
+`Atlas(required_sample_taxon=9606, ...)` screens un-enriched sample organisms
+before a new conversion. GEO family links and each ArrayExpress SDRF are
+checked for complete sample coverage. A confirmed exclusion is stored under
+`species_screen` with its source fingerprint and discovery links. Collection,
+metadata workers and ordinary resumes reuse that decision. Historical
+conversion receipts remain available for inspection.
+
+Trace-scoped producer upgrades can attest a saved attempt and its exact input
+settings to a new converter hash. Every setting other than converter identity
+must match. The attestation stops applying when the attempt changes.
+
 Ordinary `Atlas.resume()` retries partial metadata only when the latest MSC
 attempt contains unresolved, structured retryable `provider_issue` diagnostics.
 Invalid remote responses, transport failures and HTTP failures remain distinct
@@ -2610,9 +2621,13 @@ packages. `metadata_source` is `msc.convert`. `converter=` is the conversion
 injection point. `enrich_metadata=False` explicitly selects enrichment `off`;
 the default uses MSC standard enrichment and related-study expansion.
 
-The only GEO metadata recovery boundaries are remote `geo_resolution` and whole
-`metadata_conversion[geo:GSE...]`. No raw-source, parsing, validation or identifier
-repair checkpoint is resumed. See [contract 2.1](#workflow-checkpoints-v2).
+GEO resolution and study conversion have separate checkpoints. A validated
+partial conversion can also retain a specific ENA file-report request with
+its accession, fields, originating attempt and affected sample/run identities.
+Ordinary resume honors the ENA host cooldown, retrieves due reports, and saves
+the verified response before updating the affected runs. A single transaction
+publishes the replacement attempt and completes the repair. The original
+attempt and unrelated findings remain accessible. See [contract 2.1](#workflow-checkpoints-v2).
 
 <a id="cli-atlas"></a>
 ## CLI Atlas

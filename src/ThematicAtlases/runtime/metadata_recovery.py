@@ -86,8 +86,12 @@ def current_retry_scope(store):
 def resume_metadata_selection(store, imported):
     """Partition current attempts between fresh imports and ordinary provider recovery."""
     reused_imports, provider_retries = {}, []
+    from .conversion_scope import excluded_keys
+    excluded = excluded_keys(store)
     for item in store.items("metadata_conversion", summary=True):
         key, attempt = item["key"], item.get("storage_attempt")
+        if key in excluded:
+            continue
         if (attempt and imported.get(key) == attempt and item["status"] == "available"
                 and item.get("error_type") != "ManualRetry"):
             reused_imports[key] = attempt
@@ -98,8 +102,10 @@ def resume_metadata_selection(store, imported):
 
 @contextmanager
 def metadata_retry_scope(store, *, completed_imports=None):
+    from .conversion_scope import excluded_keys
+    excluded = excluded_keys(store)
     scope = RetryScope(str(store.path), {item['key']: _version(item)
-        for item in store.items('metadata_conversion', summary=True) if has_provider_retry(item)},
+        for item in store.items('metadata_conversion', summary=True) if item['key'] not in excluded and has_provider_retry(item)},
         completed_imports=completed_imports or {})
     token = _active.set(scope)
     try:
