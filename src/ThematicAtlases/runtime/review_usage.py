@@ -1,5 +1,7 @@
 """Durable provider-call accounting for one trace. Limits are opt-in."""
 from contextlib import contextmanager
+import hashlib
+import json
 import os
 
 from agentic_curator.llm.generation import generation_recorder, operation_context
@@ -84,10 +86,29 @@ def apply_review_retry(store, key, checkpoint):
     position = store.get_meta("pipeline_position") or {}
     if position.get("stage") != "review" or position.get("early_review"):
         return False
-    import hashlib
-    import json
-    raw = json.dumps(checkpoint["payload"], sort_keys=True, separators=(",", ":"))
-    if hashlib.sha256(raw.encode()).hexdigest() != target["sha256"]:
+    if receipt_hash(checkpoint["payload"]) != target["sha256"]:
         return False
     store.request_retries(items={"thematic_review":[key]})
     return True
+
+def receipt_hash(payload):
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+def attested_decision(store, key, checkpoint, input_hash, text_ref, identity):
+    """Reuse an offline revalidated result only for this exact source and target."""
+    if not checkpoint or checkpoint.get("status") != "available" or not hasattr(store, "get_meta"):
+        return None
+    payload = checkpoint["payload"]
+    if payload.get("text_ref") != text_ref or payload.get("input_hash") == input_hash:
+        return None
+    selector = store.get_meta("review_reuse/" + key)
+    if not selector or selector["target_input_hash"] != input_hash or selector["prior_sha256"] != receipt_hash(payload):
+        return None
+    position = store.get_meta("pipeline_position") or {}
+    if position.get("stage") != "review" or position.get("early_review") or payload["review"].get("review_status") != "completed":
+        return None
+    return {**payload["review"], "review_input_hash":input_hash, "reviewer_identity":identity,
+            "revalidated_from":{"input_hash":payload["input_hash"],"reviewer_identity":payload["reviewer_identity"],
+                                "receipt_sha256":selector["prior_sha256"]}}

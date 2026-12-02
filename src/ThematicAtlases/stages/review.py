@@ -2,7 +2,7 @@
 from __future__ import annotations
 from dataclasses import dataclass
 from agentic_curator.llm.generation import operation_context
-from ThematicAtlases.runtime.review_usage import account_review, apply_review_retry, ReviewLimit
+from ThematicAtlases.runtime.review_usage import account_review, apply_review_retry, attested_decision, ReviewLimit
 from typing import Any, TYPE_CHECKING
 from .results import ReviewResult
 if TYPE_CHECKING:
@@ -87,6 +87,9 @@ class PublicationReviewStage:
             and payload.get("text_ref") == text_ref
             and isinstance(payload.get("review"), dict)
         )
+        attested = attested_decision(checkpoint_store, checkpoint_key, checkpoint, input_hash, text_ref, reviewer_identity)
+        if attested:
+            publication_text = {**publication_text, AGENTIC_CURATOR:attested}
         if saved_review:
             publication_text = {**publication_text, AGENTIC_CURATOR: payload["review"]}
 

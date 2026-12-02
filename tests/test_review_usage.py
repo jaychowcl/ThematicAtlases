@@ -77,3 +77,18 @@ def test_real_model_boundary_joins_provider_usage_and_validation_to_each_paper(t
         rows = list(db.execute('SELECT publication_id,operation,attempt,provider_call_id,total_tokens,validation FROM review_model_calls ORDER BY rowid'))
     assert [tuple(r) for r in rows] == [('MED:7','thematic_direct_review',1,'response-id',14,'invalid'),
                                         ('MED:7','thematic_direct_review',2,'response-id',14,'accepted')]
+
+
+def test_revalidated_decision_binds_the_prior_receipt_and_current_full_input(tmp_path):
+    from ThematicAtlases.runtime.review_usage import attested_decision, receipt_hash
+    store = CheckpointStore(tmp_path/'trace/atlas_run.sqlite3')
+    old = {'review':{'review_status':'completed'},'input_hash':'old','reviewer_identity':{'model':'prior'},'text_ref':{'sha256':'a'}}
+    store.put('thematic_review','direct:p',0,'available',payload=old)
+    row = store.get('thematic_review','direct:p')
+    store.set_meta('pipeline_position',{'stage':'review'})
+    store.set_meta('review_reuse/direct:p',{'prior_sha256':receipt_hash(old),'target_input_hash':'current'})
+    actual = attested_decision(store,'direct:p',row,'current',old['text_ref'],{'model':'now'})
+    assert actual['revalidated_from']['input_hash']=='old' and actual['review_input_hash']=='current'
+    assert not attested_decision(store,'direct:p',row,'changed',old['text_ref'],{})
+    assert not attested_decision(store,'direct:p',row,'current',{'sha256':'b'},{})
+    assert not attested_decision(store,'direct:p',{**row,'status':'terminal_error'},'current',old['text_ref'],{})
