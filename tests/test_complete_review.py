@@ -140,7 +140,7 @@ def test_new_geo_mapping_unblocks_only_its_paper(tmp_path):
     records.append({"datalink_id":"GSM9","publications":[records[0]["publications"][0]]})
     frontier = PublicationFrontier(records,factory.build_collector(),["geo"],store)
     assert not frontier.ready(frontier.studies)
-    store.put("geo_resolution","GSM9",1,"available",payload={"gse_accession":"GSE1"})
+    store.put("geo_resolution","GSM9",1,"available",payload={"gse_accession":"GSE1","gse_accessions":["GSE1"]})
     changed = frontier.refresh(store,{"geo:GSE1"})
     assert "geo:GSE1" in changed and frontier.ready(frontier.studies)=={"1"}
 

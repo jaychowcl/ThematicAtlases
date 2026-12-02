@@ -720,9 +720,12 @@ class CheckpointStore:
         ordered = list(dict.fromkeys(keys))
         fields = {
             "publication_text": "json_extract(payload,'$.next_retry_at') AS retry_at, "
-                                "json_extract(payload,'$.extraction_complete') AS extraction_complete",
+                                "json_extract(payload,'$.extraction_complete') AS extraction_complete, "
+                                "(json_extract(payload,'$.publication.text_source')='abstractText' AND "
+                                "length(trim(json_extract(payload,'$.publication.text')))>0) AS usable_abstract",
             "pubmed_gds_links": "json_extract(payload,'$.target_uids') AS target_uids",
-            "geo_resolution": "json_extract(payload,'$.gse_accession') AS gse_accession",
+            "geo_resolution": "json_extract(payload,'$.gse_accession') AS gse_accession, "
+                              "json_extract(payload,'$.gse_accessions') AS gse_accessions",
             "species_screen": ", ".join(f"json_extract(payload,'$.{k}') AS {k}" for k in
                                         ("policy", "required_sample_taxon", "source_sha256", "disposition")),
         }.get(stage)
@@ -740,6 +743,8 @@ class CheckpointStore:
                     state = dict(row)
                     if stage == "pubmed_gds_links":
                         state["target_uids"] = json.loads(state["target_uids"] or "[]")
+                    if stage == "geo_resolution":
+                        state["gse_accessions"] = json.loads(state["gse_accessions"] or "[]")
                     found[state.pop("item_key")] = state
         return {key: found[key] for key in ordered if key in found}
 

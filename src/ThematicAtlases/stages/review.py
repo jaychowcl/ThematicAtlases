@@ -2,6 +2,7 @@
 from __future__ import annotations
 from dataclasses import dataclass
 from agentic_curator.llm.generation import operation_context
+from ThematicAtlases.runtime.review_usage import account_review, apply_review_retry, ReviewLimit
 from typing import Any, TYPE_CHECKING
 from .results import ReviewResult
 if TYPE_CHECKING:
@@ -77,6 +78,8 @@ class PublicationReviewStage:
             if checkpoint_store is not None
             else None
         )
+        if apply_review_retry(checkpoint_store, checkpoint_key, checkpoint):
+            checkpoint = checkpoint_store.get("thematic_review", checkpoint_key)
         payload = (checkpoint or {}).get("payload") or {}
         saved_review = (
             (checkpoint or {}).get("status") in {"available", "terminal_error"}
@@ -149,8 +152,10 @@ class PublicationReviewStage:
                     for key, value in review_options.items()
                     if key in signature.parameters
                 }
-            with operation_context(publication_id=publication_ref, accessions=context.get('accessions', [])):
+            with account_review(checkpoint_store, publication_ref), operation_context(accessions=context.get('accessions', [])):
                 review = reviewer.review_relevancy(**review_options)
+        except ReviewLimit:
+            raise
         except Exception as error:
             logger.error(
                 "Atlas thematic review failed publication_ref=%s error_type=%s; retaining publication as unreviewed",

@@ -400,7 +400,9 @@ class PublicationTextReviewer:
             and cached.get("review_contract_version") == REVIEW_CONTRACT_VERSION
         ):
             return self._validated_criteria_catalogue(cached.get("criteria"), max_criteria=reviewer_identity.get("max_review_criteria", 12))
-        derived = derive(theme)
+        from ThematicAtlases.runtime.review_usage import account_review
+        with account_review(checkpoint_store, None):
+            derived = derive(theme)
         if not isinstance(derived, dict) or set(derived) != {"criteria"}:
             raise ValueError("derive_criteria must return only a criteria list")
         criteria = self._validated_criteria_catalogue(derived["criteria"], max_criteria=reviewer_identity.get("max_review_criteria", 12))

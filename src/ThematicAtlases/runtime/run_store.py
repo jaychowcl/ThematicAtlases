@@ -16,7 +16,7 @@ from ThematicAtlases.operational_events import OperationalEventEmitter, redact
 
 APPLICATION_ID = 0x41544C53  # ATLS
 SCHEMA_VERSION = 2
-RUN_STATUSES = {"planned", "running", "complete", "partial", "failed"}
+RUN_STATUSES = {"interrupted", "planned", "running", "complete", "partial", "failed"}
 
 
 class IncompatibleRunStoreError(ValueError):
@@ -284,6 +284,28 @@ class AtlasRunStore:
             )
             if cursor.rowcount != 1:
                 raise KeyError(f"unknown run_id: {run_id}")
+
+    def record_interruption(self, run_id: str) -> dict:
+        """Publish the resumable position, workflow state and interrupt event atomically."""
+        with self._lock, self._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            current = db.execute("SELECT value_json FROM run_metadata WHERE run_id=? AND key='pipeline_position'",
+                                 (run_id,)).fetchone()
+            position = json.loads(current[0]) if current else {}
+            if position.get("state") == "interrupted":
+                return position
+            position.update(state="interrupted", early_review=False)
+            stage = position.get("stage") or "workflow"
+            db.execute("INSERT OR REPLACE INTO run_metadata VALUES (?,'pipeline_position',?)",
+                       (run_id, self._json(position)))
+            db.execute("UPDATE run SET status='interrupted', updated_at=CURRENT_TIMESTAMP WHERE run_id=?", (run_id,))
+            db.execute("""INSERT INTO stage_state(run_id,stage,status) VALUES (?,'workflow','interrupted')
+                       ON CONFLICT(run_id,stage) DO UPDATE SET status=excluded.status""", (run_id,))
+            db.execute("UPDATE stage_state SET status='interrupted' WHERE run_id=? AND status='running'", (run_id,))
+            db.execute("""INSERT INTO run_events(run_id,sequence,event_type,stage,detail_json)
+                       SELECT ?,coalesce(max(sequence),0)+1,'run_interrupted',?,? FROM run_events WHERE run_id=?""",
+                       (run_id, stage, self._json({"last_active_stage":stage}), run_id))
+            return position
 
     def set_stage_state(
         self, run_id: str, stage: str, status: str, *, generation: int = 0

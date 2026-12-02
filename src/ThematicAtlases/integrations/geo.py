@@ -1,5 +1,6 @@
 """GEO identity resolution followed by a whole MSC conversion."""
 import logging
+import re
 import time
 import requests
 from contextlib import nullcontext
@@ -78,6 +79,8 @@ class GEOWrapper:
             enrichment="standard" if enrich_metadata else "off", required_sample_taxon=required_sample_taxon)
 
     def _resolve_records(self, jsons, checkpoint_store=None, *, cached_only=False):
+        from ThematicAtlases.runtime.review_metadata import required
+        verify_membership = required(checkpoint_store)
         records = []
         for index, record in enumerate(jsons):
             accession = self._normalize_accession(record.get("datalink_id"))
@@ -91,14 +94,25 @@ class GEOWrapper:
                 if saved and (saved["status"] == "terminal_error" or (saved["status"] == "retryable_error" and (cached_only or (saved.get("payload") or {}).get("next_retry_at", 0) > time.time()))):
                     records.append({**record, "metadata_repository":"geo", "metadata_status":"error" if saved["status"] == "terminal_error" else "pending", "accession_metadata":None})
                     continue
-                if saved and saved["status"] in {"available", "no_data"}:
-                    gse = (saved.get("payload") or {}).get("gse_accession")
+                payload = (saved or {}).get("payload") or {}
+                legacy = "gse_accessions" not in payload
+                if (saved and saved["status"] in {"available", "no_data"}
+                        and (not verify_membership or not legacy or cached_only)):
+                    roots = payload.get("gse_accessions")
+                    if roots is None:
+                        roots = [payload["gse_accession"]] if payload.get("gse_accession") else []
                 elif cached_only:
                     records.append({**record, "metadata_repository": "geo", "metadata_status": "pending", "accession_metadata": None})
                     continue
                 else:
                     try:
-                        gse = self.get_gse(accession)
+                        single_result = (type(self).get_gse is not GEOWrapper.get_gse and
+                                         type(self).get_gses is GEOWrapper.get_gses)
+                        if single_result:
+                            first = self.get_gse(accession)
+                            roots = [first] if first else []
+                        else:
+                            roots = self.get_gses(accession)
                     except Exception as error:
                         if checkpoint_store is not None:
                             retry_at = getattr(error, "retry_at", None)
@@ -108,9 +122,11 @@ class GEOWrapper:
                                 error=safe_error_json(error, provider="NCBI GEO", stage="geo_resolution", item_id=accession, retryable=is_retryable_error(error)))
                         raise
                     if checkpoint_store is not None:
-                        checkpoint_store.put("geo_resolution", accession, index, "available" if gse else "no_data", payload={"gse_accession": gse})
-                if gse:
-                    records.append(self._gse_record(record, gse))
+                        checkpoint_store.put("geo_resolution", accession, index, "available" if roots else "no_data",
+                                             payload={"gse_accession": roots[0] if roots else None,
+                                                      **({} if single_result else {"gse_accessions": roots}),
+                                                      "source_accession": accession})
+                records.extend(self._gse_record(record, root) for root in roots)
         return self._deduplicate_gse_jsons(records)
 
     @staticmethod
@@ -142,62 +158,26 @@ class GEOWrapper:
         return self._deduplicate_gse_jsons(self._conversion.collect(ready, checkpoint_store, cached_only=True)) + pending
 
     def get_gse(self, accession: str) -> str | None:
-        accession = self._normalize_accession(accession=accession)
+        roots = self.get_gses(accession)
+        return roots[0] if roots else None
 
-        if not accession:
-            logger.debug("GEO accession resolution decision accession=%r result=empty", accession)
-            return None
-
+    def get_gses(self, accession: str) -> list[str]:
+        """Return every series from the exact provider summary, preserving its order."""
+        accession = self._normalize_accession(accession)
         if accession.startswith("GSE"):
-            logger.debug(
-                "GEO accession resolution decision accession=%r result=direct_gse",
-                accession,
-            )
-            return accession
-
-        if accession.startswith("GPL"):
-            logger.debug(
-                "GEO accession resolution decision accession=%r result=drop_gpl",
-                accession,
-            )
-            return None
-
-        if not accession.startswith(("GDS", "GSM")):
-            logger.debug(
-                "GEO accession resolution decision accession=%r result=unsupported_prefix",
-                accession,
-            )
-            return None
-
+            return [accession]
+        if not accession.startswith(("GSM", "GDS")):
+            return []
         uids = self._search(accession=accession)
-
         if not uids:
-            logger.debug(
-                "GEO accession resolution decision accession=%r result=no_uids",
-                accession,
-            )
-            return None
-
-        summaries = self._summary(uids=uids)
-        summary = self._matching_summary(accession=accession, summaries=summaries)
-
-        if summary is None:
-            logger.debug(
-                "GEO accession resolution decision accession=%r result=no_matching_summary uids=%s",
-                accession,
-                len(uids),
-            )
-            return None
-
-        gse_accession = self._gse_from_summary(summary=summary)
-        logger.debug(
-            "GEO accession resolution decision accession=%r result=%r uids=%s",
-            accession,
-            gse_accession,
-            len(uids),
-        )
-        return gse_accession
-
+            return []
+        summary = self._matching_summary(accession=accession, summaries=self._summary(uids=uids))
+        if not summary:
+            return []
+        numbers = [v.strip() for v in str(summary.get("gse") or "").split(";") if v.strip()]
+        if any(not re.fullmatch(r"[0-9]+", value) for value in numbers):
+            raise ValueError("Invalid series identifier in exact GEO summary")
+        return list(dict.fromkeys(f"GSE{value}" for value in numbers))
 
     def _search(self, accession: str) -> list[str]:
         params = self._params(
@@ -267,16 +247,6 @@ class GEOWrapper:
 
             if self._normalize_accession(summary.get("accession", "")) == accession:
                 return summary
-
-        return None
-
-
-    def _gse_from_summary(self, summary: dict) -> str | None:
-        for value in str(summary.get("gse", "")).split(";"):
-            value = value.strip()
-
-            if value:
-                return self._normalize_accession(accession=f"GSE{value}")
 
         return None
 

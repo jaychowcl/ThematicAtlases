@@ -47,6 +47,7 @@ class ResumeAtlasWorkflow:
             if paused is not None:
                 return paused
         trace.run_store.set_run_status(directory.name, 'running')
+        trace.run_store.set_stage_state(directory.name, 'workflow', 'running')
         trace.run_store.record_event(directory.name, 'resume_started', detail={
             'retry_stages': list(retry_stages or ()), 'retry_items': retry_items or {},
             'retry_degraded_stages': list(retry_degraded_stages or ()), 'stop_after': stop_after,

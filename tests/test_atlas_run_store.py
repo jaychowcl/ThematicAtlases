@@ -159,3 +159,19 @@ def test_run_store_rejects_newer_or_foreign_versioned_databases(tmp_path):
         )
     with pytest.raises(IncompatibleRunStoreError, match="application id"):
         AtlasRunStore(foreign)
+
+
+def test_interrupted_run_keeps_last_stage_and_early_receipts(tmp_path):
+    from ThematicAtlases.runtime.trace import DevTraceWriter
+    trace = DevTraceWriter(root=tmp_path, run_id="interrupted", manifest={"atlas_id":"test"})
+    store = trace.checkpoint_store
+    store.set_meta("pipeline_position", {"stage":"metadata", "state":"running", "early_review":False})
+    store.put("thematic_review","direct:paper",0,"available",payload={"review":{"review_status":"completed"}})
+    trace.manager.record_interruption()
+    trace.manager.record_interruption()
+    assert store.get_meta("pipeline_position")["state"] == "interrupted"
+    assert trace.run_store.get_run(trace.directory.name)["status"] == "interrupted"
+    with store._connection() as db:
+        assert db.execute("select stage from run_events where event_type='run_interrupted'").fetchall()[0][0] == 'metadata'
+        assert db.execute("select count(*) from run_events where event_type='run_interrupted'").fetchone()[0] == 1
+        assert db.execute("select status from stage_state where stage='workflow'").fetchone()[0] == 'interrupted'

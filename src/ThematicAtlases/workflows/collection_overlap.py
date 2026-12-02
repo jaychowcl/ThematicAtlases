@@ -51,7 +51,9 @@ class PublicationFrontier:
             if not repo:
                 continue
             accession = str(row["datalink_id"]).upper()
-            if repo == "geo" and not accession.startswith("GSE"):
+            if self.strict and not review_metadata.is_study_link(f"{repo}:{accession}"):
+                continue
+            if not self.strict and repo == "geo" and not accession.startswith("GSE"):
                 mapping = indirect.get(accession, {})
                 if not self.strict and mapping.get("status") == "no_data":
                     continue
@@ -78,7 +80,9 @@ class PublicationFrontier:
             if links.get(ref, {}).get("status") not in TraceStageWorker.TERMINAL_DATALINK_STATUSES:
                 self.eligible.discard(identity)
                 continue
-            if text.get("status") != "available" or not text.get("extraction_complete"):
+            has_text = text.get("status") == "available" or (
+                text.get("status") in {"terminal_error", "retryable_error"} and text.get("usable_abstract"))
+            if not has_text or not text.get("extraction_complete"):
                 self.eligible.discard(identity)
                 continue
             if pub.get("pmid"):
@@ -98,14 +102,15 @@ class PublicationFrontier:
             keys = set(keys)
             # Conversion notifications arrive under the GSE. Resolve an initially
             # pending sample or dataset before choosing affected papers.
-            for raw, root in review_metadata.resolve_studies(store, self.unresolved).items():
+            for raw, roots in review_metadata.resolve_studies(store, self.unresolved).items():
                 papers = self.by_study.pop(raw)
-                self.by_study[root].update(papers)
+                for root in roots:
+                    self.by_study[root].update(papers)
                 for paper in papers:
                     self.studies[paper].discard(raw)
-                    self.studies[paper].add(root)
+                    self.studies[paper].update(roots)
                 self.unresolved.discard(raw)
-                keys.add(root)
+                keys.update(roots)
             self.excluded.difference_update(keys)
             self.excluded.update(review_metadata.exclusions(store, keys))
             self.settled.difference_update(keys)

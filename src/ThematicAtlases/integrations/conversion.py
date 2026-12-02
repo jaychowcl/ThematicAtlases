@@ -1,5 +1,5 @@
 """One MSC conversion, and one durable outcome, per requested study."""
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from dataclasses import asdict, replace
 from functools import lru_cache
 import hashlib
@@ -92,7 +92,9 @@ class MetadataConversionAdapter:
         result = []
         accession = str(record.get("datalink_id") or "").strip().upper()
         key = f"{self.repository}:{accession}"
-        with store.item_lock(STAGE, key) if store is not None and not cached_only else nullcontext():
+        with ExitStack() as stack:
+            if store is not None and not cached_only:
+                stack.enter_context(store.item_lock(STAGE, key))
             bounded = store is not None and hasattr(store, "put_conversion")
             saved = None
             if store is not None:
@@ -125,6 +127,15 @@ class MetadataConversionAdapter:
                     overlap.notify(key)
                 result.extend(self._project(record,store,store.get(STAGE,key,summary=True)))
                 return result
+            if self.repository == "geo" and hasattr(store, "set_meta"):
+                from meta_standards_converter.sources.geo import revalidate_geo_source
+                signature_key = "geo_parse_source/" + accession
+                signature = store.get_meta(signature_key) or {}
+                previous = (signature.get("source") if signature.get("input_hash") == self.input_hash
+                            and state != "manual_retry" else None)
+                def remember(source):
+                    store.set_meta(signature_key, {"input_hash": self.input_hash, "source": source})
+                stack.enter_context(revalidate_geo_source(accession, previous, remember))
             trigger = {"provider_recovery": "provider_recovery", "manual_retry": "manual"}.get(state, "collection")
             previous = saved if compatible and has_packages(saved) else None
             if taxon:
@@ -198,6 +209,13 @@ class MetadataConversionAdapter:
                 fields["next_retry_at"] = float(exc.retry_at)
         if error:
             status = "retryable_error" if error.get("retry_category") == "retryable" else "terminal_error"
+            if (status == "retryable_error" and error.get("error_type") == "ParseError"
+                    and key.startswith("geo:") and "next_retry_at" not in fields and store is not None):
+                from datetime import datetime, timezone
+                from ThematicAtlases.runtime.metadata_recovery import retry_at
+                prior = store.get(STAGE, key, summary=True) or {}
+                fields["next_retry_at"] = retry_at({"key":key, "status":status, "error_type":"ParseError",
+                    "last_attempt_at":datetime.now(timezone.utc).isoformat(), "attempt_count":prior.get("attempt_count",0)+1})
             if previous:
                 retained = dict((store.get(STAGE, key) if bounded else previous)["payload"])
                 packages = retained.pop("packages")

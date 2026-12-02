@@ -651,6 +651,7 @@ class EuropePMCWrapper:
         checkpoint_store=None,
         extract_accessions: bool = True,
     ) -> list[dict]:
+        observed_cooldowns = {}
         enriched_publications = []
         full_text_available = 0
         abstract_fallbacks = 0
@@ -666,9 +667,24 @@ class EuropePMCWrapper:
             epmc_id = str(publication.get("epmc_id", ""))
             checkpoint_key = f"{source}:{epmc_id}"
             checkpoint_payload = (checkpoint or {}).get("payload") or {}
+            saved_publication = checkpoint_payload.get("publication") or {}
+            retry_lane = checkpoint_payload.get("retry_lane")
+            if (not retry_lane and source == "PPR" and checkpoint
+                    and checkpoint.get("status") == "retryable_error"):
+                retry_lane = "api.biorxiv.org"
+            deferred = False
+            if (checkpoint and checkpoint["status"] == "retryable_error" and checkpoint.get("error_type") != "ManualRetry"
+                    and not checkpoint_payload.get("pmc_text_policy") and saved_publication):
+                due = checkpoint_payload.get("next_retry_at") or 0
+                if retry_lane and due <= time.time():
+                    read_cooldown = getattr(self._request_policy, "cooldown_until", None)
+                    if read_cooldown and observed_cooldowns.get(retry_lane, 0) <= time.time():
+                        observed_cooldowns[retry_lane] = read_cooldown(retry_lane)
+                    due = max(due, observed_cooldowns.get(retry_lane, 0))
+                deferred = due > time.time()
             reusable = checkpoint and checkpoint["status"] in {"available", "no_data", "terminal_error"}
             if checkpoint_payload.get("contract_version") == PUBLICATION_TEXT_CONTRACT_VERSION and (
-                (reusable and not legacy_xml_failure(checkpoint)) or pmc_retry_deferred(checkpoint, publication)
+                (reusable and not legacy_xml_failure(checkpoint)) or deferred or pmc_retry_deferred(checkpoint, publication)
             ):
                 enriched_publication = checkpoint_payload.get(
                     "publication", publication
@@ -693,6 +709,8 @@ class EuropePMCWrapper:
                 )
             full_text_id = self._full_text_id(publication=publication)
             checkpoint_status = "available"
+            retry_lane = None
+            attempt_start = getattr(self._request_policy, "provider_attempts", 0)
             checkpoint_error = None
             checkpoint_retry_at = None
 
@@ -746,6 +764,9 @@ class EuropePMCWrapper:
                         None,
                     )
             except (requests.RequestException, HostRequestCooldownDeferred) as error:
+                retry_lane = getattr(error, "key", None) or getattr(error, "_atlas_service", None)
+                if isinstance(error, HostRequestCooldownDeferred):
+                    observed_cooldowns[error.key] = error.retry_at
                 enriched_publication = self._publication_with_fallback_text(
                     publication=publication,
                     full_text_status="error",
@@ -797,6 +818,11 @@ class EuropePMCWrapper:
                     payload={
                         "contract_version": PUBLICATION_TEXT_CONTRACT_VERSION,
                         "publication": enriched_publication,
+                        "text_source": enriched_publication.get("text_source"),
+                        "text_sha256": hashlib.sha256((enriched_publication.get("text") or "").encode()).hexdigest(),
+                        "full_text_status": enriched_publication.get("full_text_status"),
+                        "request_starts": getattr(self._request_policy, "provider_attempts", 0) - attempt_start,
+                        **({"retry_lane": retry_lane} if retry_lane else {}),
                         **({"pmc_text_policy": 1, "pmc_text_attempts": pmc_result.attempts} if pmc_result else {}),
                         "records": extracted,
                         "extraction_complete": True,

@@ -564,7 +564,12 @@ class TraceStageWorker:
     @classmethod
     def _review_discovery_terminal(cls, store, publication) -> bool:
         scrape = cls._read_manifest(store.path.parent).get("scrape_fulltext_accessions", True)
-        return (not scrape or cls._text_publication_complete(store, publication)) and cls._graph_publication_complete(store, publication)
+        text_ready = not scrape or cls._text_publication_complete(store, publication)
+        if not text_ready:
+            key = cls.publication_checkpoint_key(publication)
+            row = store.item_states("publication_text", [key]).get(key, {})
+            text_ready = bool(row.get("usable_abstract") and row.get("extraction_complete"))
+        return text_ready and cls._graph_publication_complete(store, publication)
 
     def _text_frontier(self, publications, store):
         candidates = []

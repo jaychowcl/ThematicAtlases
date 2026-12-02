@@ -1,10 +1,9 @@
 """Trace-scoped scheduling policy and ownership for scientific runners."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from functools import wraps
 import fcntl
 import hashlib
-import json
 import os
 from pathlib import Path
 from threading import get_ident
@@ -40,7 +39,8 @@ def trace_runner(directory, owner):
     mode = runner_mode()
     manifest = directory / "00_run_manifest.json"
     if manifest.is_file():
-        configuration = json.loads(manifest.read_bytes())
+        from .contracts import validate_trace
+        configuration = validate_trace(directory)
         changes = (configuration.get("runtime_provenance") or {}).get("implementation_transitions", ())
         if changes:
             sealed = changes[-1].get("operating_settings", {}).get("TA_RUNNER_MODE")
@@ -48,11 +48,26 @@ def trace_runner(directory, owner):
                 if sealed not in {"sequential", "overlap"} or mode not in {None, sealed}:
                     raise ValueError("TA_RUNNER_MODE conflicts with the sealed trace")
                 mode = sealed
-    locks = directory.parent / ".stage-worker-locks"
-    locks.mkdir(parents=True, exist_ok=True)
     name = hashlib.sha256(directory.name.encode()).hexdigest()
-    with (locks / f"{name}.runner").open("a+", encoding="utf-8") as handle:
-        exclusive = mode == "sequential"
+    exclusive = mode == "sequential"
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    with ExitStack() as locks:
+        # Keep trace-root directories available for trace discovery by older clients.
+        locks.enter_context(_own(directory.parent / f".{name}.runner", directory, owner, exclusive))
+        legacy = directory.parent / ".stage-worker-locks" / f"{name}.runner"
+        if mode is not None or legacy.exists():
+            legacy.parent.mkdir(exist_ok=True)
+            locks.enter_context(_own(legacy, directory, owner, exclusive))
+        token = _current.set((*identity, mode))
+        try:
+            yield
+        finally:
+            _current.reset(token)
+
+
+@contextmanager
+def _own(path, directory, owner, exclusive):
+    with path.open("a+", encoding="utf-8") as handle:
         try:
             fcntl.flock(handle, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
         except BlockingIOError as exc:
@@ -64,11 +79,9 @@ def trace_runner(directory, owner):
             handle.truncate()
             handle.write(f"{owner} pid={os.getpid()} thread={get_ident()}")
             handle.flush()
-        token = _current.set((*identity, mode))
         try:
             yield
         finally:
-            _current.reset(token)
             if exclusive:
                 handle.seek(0)
                 handle.truncate()

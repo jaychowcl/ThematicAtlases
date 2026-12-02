@@ -1,5 +1,6 @@
 """Per-paper study requirements for traces that require complete collected metadata."""
 from collections import defaultdict
+import re
 
 from .conversion_records import SOURCE
 from .conversion_scope import is_exclusion, policy_taxon
@@ -11,6 +12,11 @@ def required(store):
     return callable(getattr(store, "get_meta", None)) and store.get_meta("review_metadata_policy") == POLICY
 
 
+def is_study_link(key):
+    """GEO platforms describe instruments and remain in discovery provenance."""
+    return re.fullmatch(r"geo:GPL[0-9]+", key, re.I) is None
+
+
 def study_links(records, collector, repositories):
     from ThematicAtlases.filterer.filterer import AtlasFilterer
 
@@ -19,6 +25,8 @@ def study_links(records, collector, repositories):
         repository = collector.metadata_repository(row, repositories) or collector.unsupported_metadata_repository(row)
         if repository:
             key = f"{repository}:{row['datalink_id'].upper()}"
+            if not is_study_link(key):
+                continue
             for publication in row.get("publications", ()):
                 ref = AtlasFilterer.publication_text_ref(publication)
                 if ref:
@@ -38,9 +46,9 @@ def resolve_studies(store, keys):
     resolved = {}
     for key in indirect:
         row = mappings.get(key.split(":", 1)[1], {})
-        accession = row.get("gse_accession")
-        if row.get("status") == "available" and accession and accession.startswith("GSE"):
-            resolved[key] = f"geo:{accession}"
+        roots = row.get("gse_accessions") or []
+        if row.get("status") == "available" and roots and all(re.fullmatch(r"GSE[0-9]+", acc) for acc in roots):
+            resolved[key] = {f"geo:{acc}" for acc in roots}
     return resolved
 
 
@@ -68,8 +76,10 @@ def eligible_proofs(store, refs):
     links = store.review_study_links(refs)
     keys = {key for sources in links.values() for key in sources}
     resolved = resolve_studies(store, keys)
-    excluded = exclusions(store, {resolved.get(k, k) for k in keys})
-    active = {ref: {resolved.get(k, k) for k in sources} - excluded for ref, sources in links.items()}
+    active = {ref: {root for key in sources if is_study_link(key)
+                    for root in resolved.get(key, {key})} for ref, sources in links.items()}
+    excluded = exclusions(store, {key for roots in active.values() for key in roots})
+    active = {ref: roots - excluded for ref, roots in active.items()}
     attempts = complete_attempts(store, {key for roots in active.values() for key in roots})
     return {ref: {key: attempts[key] for key in sorted(roots)} for ref, roots in active.items()
             if roots and roots <= attempts.keys()}

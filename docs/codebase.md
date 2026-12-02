@@ -1334,6 +1334,10 @@ and [`archive_existing_runs`](../src/ThematicAtlases/run_archive.py).
 <a id="workflow-independent-review"></a>
 ### Workflow 6: Independent publication review
 
+For strict review the final roster requires at least one collected, complete in-scope study and exact attempts for every linked study. GEO platforms stay in provenance. A sample or dataset linked to several series contributes every verified series. Legacy first-result mappings require re-resolution. An extracted abstract remains usable during a deferred full-text lookup. The shared service cooldown and the item retry time govern actual request admission.
+
+The `review_model_calls` ledger records criteria and paper calls with attempt, provider response ID, reported token categories and validation result. `TA_REVIEW_TOKEN_LIMIT` stops before a subsequent call once reported usage reaches the configured total or accepted usage is unknown. `TA_REVIEW_FAILURE_LIMIT` stops after consecutive invalid generations. Both positive-integer settings are optional. A previously selected failed receipt can retry once at final review under its paper lock. Review reuse still requires matching inputs. An intentional interrupt records the last active stage and preserves its checkpoint and history.
+
 Set `TA_RUNNER_MODE=sequential` for one active scientific runner per trace.
 It selects one conversion worker and holds exclusive ownership through collection,
 review and harmonization. Standalone snapshot workers report the active owner.

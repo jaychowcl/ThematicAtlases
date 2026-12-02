@@ -25,6 +25,9 @@ class AtlasRunManager:
             self.run_id, event_type, stage=stage, work_item_id=work_item_id, detail=detail,
         )
 
+    def record_interruption(self) -> dict:
+        return self._trace.run_store.record_interruption(self.run_id)
+
     def mark_failed(self, error: Exception, *, provider: str = 'thematic_atlas') -> None:
         """Mark the run failed without discarding resumable item evidence."""
         trace = self._trace

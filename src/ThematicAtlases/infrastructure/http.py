@@ -336,6 +336,9 @@ class RequestPolicy:
         ):
             raise RequestSecurityError(f"request host is not allowed: {host}")
 
+    def cooldown_until(self, lane: str) -> float:
+        return self._host_gate.cooldown_until(lane)
+
     def _host_interval(self, host: str) -> float:
         matches = [
             interval
