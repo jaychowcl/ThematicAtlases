@@ -95,6 +95,10 @@ def settled_text(item):
     if not item:
         return False
     payload = item.get("payload") or {}
+    from ThematicAtlases.integrations.europe_pmc import PUBLICATION_TEXT_CONTRACT_VERSION
+    from ThematicAtlases.integrations.pmc_text import publication_pmcid
+    if payload.get("contract_version") != PUBLICATION_TEXT_CONTRACT_VERSION:
+        return False
     pub = payload.get("publication") or {}
     text = pub.get("text")
     if not (isinstance(text, str) and text.strip() and payload.get("extraction_complete")
@@ -111,6 +115,13 @@ def settled_text(item):
         if identities(extracted) != identities(payload["records"]):
             return False
     full = pub.get("full_text_status")
+    if full == "unavailable" and publication_pmcid(pub):
+        attempts = payload.get("pmc_text_attempts") or {}
+        if not payload.get("pmc_text_policy") or any(
+            attempts.get(route, {}).get("status") != "terminal_error" or attempts[route].get("http_status") != 404
+            for route in ("fullTextXML", "ncbiBioC")
+        ):
+            return False
     if item["status"] == "available":
         return full == "available" or (pub.get("text_source") == "abstractText"
                and full in {"not_open_access", "missing_pmcid", "unavailable"})
@@ -222,7 +233,8 @@ def inspect_paper(store, ref, context_studies=()):
                 graph[uid] = summary["payload"]
                 routes_seen.append(("gds_summaries", uid))
         witnesses.append([key, text_hash(pub["text"]), pub["full_text_status"], pub["text_source"],
-                          digest(payload["records"]), digest(links["payload"]), digest(graph)])
+                          digest(payload["records"]), digest(links["payload"]), digest(graph),
+                          digest([payload["contract_version"], payload.get("pmc_text_policy"), payload.get("pmc_text_attempts")])])
         dependencies.extend((stage, k, revision) for stage,k in routes_seen)
     with store._connection() as db:
         changed = any(db.execute("SELECT 1 FROM review_discovery_changes WHERE stage=? AND key=? AND revision>?",

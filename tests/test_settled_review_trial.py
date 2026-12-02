@@ -13,7 +13,9 @@ def trial_store(tmp_path):
     for i in (1, 2):
         key = f"MED:{i}"
         payload = store.get("publication_text", key)["payload"]
-        payload.update(extraction_enabled=True, records=[], text_sha256=text_hash("sample data"))
+        from ThematicAtlases.integrations.europe_pmc import PUBLICATION_TEXT_CONTRACT_VERSION
+        payload.update(extraction_enabled=True, records=[], text_sha256=text_hash("sample data"),
+                       contract_version=PUBLICATION_TEXT_CONTRACT_VERSION)
         payload["publication"]["full_text_status"] = "missing_pmcid"
         store.put("publication_text", key, i, "available", payload)
     review_metadata.record_links(store, rows, factory.build_collector(), ["geo"])
@@ -87,6 +89,23 @@ def test_404_is_settled_but_failed_extraction_or_unknown_error_is_not(tmp_path):
     assert not settled_text(item)
     item["payload"]["text_sha256"]="stale"
     item["status"]="available"
+    assert not settled_text(item)
+
+
+def test_legacy_pmc_xml_404_waits_for_the_alternate_route(tmp_path):
+    from ThematicAtlases.runtime.settled_review import settled_text
+    store, _, _ = trial_store(tmp_path)
+    item = store.get("publication_text", "MED:1")
+    item.update(status="terminal_error", error=json.dumps({"provider":"Europe PMC","http_status":404}))
+    item["payload"]["publication"].update(pmcid="PMC123", full_text_status="unavailable")
+    assert not settled_text(item)
+    item["payload"]["pmc_text_policy"] = 1
+    unavailable = {"status":"terminal_error", "http_status":404}
+    item["payload"]["pmc_text_attempts"] = {"fullTextXML":unavailable}
+    assert not settled_text(item)
+    item["payload"]["pmc_text_attempts"]["ncbiBioC"] = unavailable
+    assert settled_text(item)
+    item["payload"]["contract_version"] = 1
     assert not settled_text(item)
 
 
