@@ -34,6 +34,9 @@ class PublicationFrontier:
     def __init__(self, records, collector, repositories, store):
         from ThematicAtlases.filterer.filterer import AtlasFilterer
         from .worker import TraceStageWorker
+        from ThematicAtlases.runtime import settled_review
+        self.trial = settled_review.settings(store)
+        self.store = store
         self.records = records
         self.strict = review_metadata.required(store)
         self.identity = AtlasFilterer.publication_text_ref if self.strict else AtlasFilterer.publication_key
@@ -73,10 +76,13 @@ class PublicationFrontier:
         graphs = store.item_states("pubmed_gds_links", [str(p["pmid"]) for p in pubs.values() if p.get("pmid")])
         summaries = store.item_states("gds_summaries", [str(uid) for g in graphs.values() for uid in g["target_uids"]])
         self.eligible = set(self.studies)
+        self.route_blockers = {}
         for pub in pubs.values():
             identity = self.identity(pub)
             ref = text_key(pub)
             text = texts.get(ref, {})
+            if self.trial and links.get(ref, {}).get("status") not in {"available","no_data"}:
+                self.route_blockers[identity] = "publication links unsettled: " + ref
             if links.get(ref, {}).get("status") not in TraceStageWorker.TERMINAL_DATALINK_STATUSES:
                 self.eligible.discard(identity)
                 continue
@@ -91,17 +97,53 @@ class PublicationFrontier:
                     summaries.get(str(uid), {}).get("status") not in {"available", "no_data"}
                     for uid in graph.get("target_uids", ())
                 ):
+                    self.route_blockers[identity] = "GEO graph or referenced summary unsettled"
                     self.eligible.discard(identity)
+        self.text_states = {self.identity(p):texts.get(text_key(p), {}) for p in pubs.values()}
+        self.routes = defaultdict(set)
+        if self.trial:
+            self.collector, self.repositories = collector, repositories
+            for pub in pubs.values():
+                ref, key = self.identity(pub), text_key(pub)
+                self.routes["publication_text", key].add(ref)
+                self.routes["datalinks", key].add(ref)
+                pmid = str(pub.get("pmid") or "")
+                self.routes["pubmed_gds_links", pmid].add(ref)
+                for uid in graphs.get(pmid, {}).get("target_uids", ()):
+                    self.routes["gds_summaries", str(uid)].add(ref)
+        if self.trial:
+            # Discovery status can change. The authoritative per-paper check runs on dequeue.
+            self.eligible = set(self.studies)
         self.settled = set()
+        self.attempts = {}
         self.excluded = set()
         self.unresolved = {key for key in self.by_study if key.startswith(("geo:GSM", "geo:GDS"))}
+        self.original_studies = {ref:set(keys) for ref,keys in self.studies.items()}
+        self.indirect = {key for key in self.by_study if key.startswith(("geo:GSM", "geo:GDS"))
+                         or key.split(":",1)[0] not in (repositories or ())}
         self.refresh(store, self.by_study)
+        if self.trial:
+            self.record_readiness(self.studies)
 
     def refresh(self, store, keys):
         if self.strict:
             keys = set(keys)
             # Conversion notifications arrive under the GSE. Resolve an initially
             # pending sample or dataset before choosing affected papers.
+            if self.trial:
+                resolutions = review_metadata.resolve_studies(store, self.indirect)
+                previous = self.studies
+                self.by_study = defaultdict(set)
+                self.studies = {ref:{root for key in sources for root in resolutions.get(key,{key})}
+                                for ref,sources in self.original_studies.items()}
+                for ref, roots in self.studies.items():
+                    if roots != previous.get(ref):
+                        keys.update(roots)
+                    for root in roots:
+                        self.by_study[root].add(ref)
+                self.unresolved.clear()
+                if not self.settled:
+                    keys.update(self.by_study)
             for raw, roots in review_metadata.resolve_studies(store, self.unresolved).items():
                 papers = self.by_study.pop(raw)
                 for root in roots:
@@ -114,7 +156,9 @@ class PublicationFrontier:
             self.excluded.difference_update(keys)
             self.excluded.update(review_metadata.exclusions(store, keys))
             self.settled.difference_update(keys)
-            self.settled.update(review_metadata.complete_attempts(store, keys))
+            complete = review_metadata.complete_attempts(store, keys)
+            self.attempts.update(complete)
+            self.settled.update(complete)
             return keys
         states = store.item_states("metadata_conversion", keys)
         self.settled.difference_update(keys)
@@ -122,7 +166,93 @@ class PublicationFrontier:
         self.settled.update(excluded_keys(store))
         return keys
 
+    def collection_changes(self, revision):
+        from ThematicAtlases.runtime.settled_review import inspect_paper
+        with self.store._connection() as db:
+            changes = list(db.execute("SELECT stage,key,revision FROM review_discovery_changes WHERE revision>? ORDER BY revision", (revision,)))
+        refs, studies = set(), set()
+        for stage, key, revision in changes:
+            if stage in {"metadata_conversion", "species_screen"}:
+                studies.add(key)
+            elif stage == "geo_resolution":
+                studies.add("geo:" + key)
+            else:
+                refs.update(self.routes[stage,key])
+                if stage == "pubmed_gds_links":
+                    graph = self.store.get(stage, key)
+                    for uid in ((graph or {}).get("payload") or {}).get("target_uids", ()):
+                        self.routes["gds_summaries",str(uid)].update(self.routes[stage,key])
+        for ref in refs:
+            proof = inspect_paper(self.store, ref)
+            if proof.rows is not None:
+                links = review_metadata.study_links(proof.rows, self.collector, self.repositories).get(ref,set())
+                studies.update(links | self.original_studies.get(ref,set()))
+                self.original_studies[ref] = links
+                self.indirect.update(k for k in links if k.startswith(("geo:GSM","geo:GDS"))
+                                     or k.split(":",1)[0] not in self.repositories)
+        return revision, refs, studies
+
+    def record_readiness(self, papers):
+        from ThematicAtlases.runtime.settled_review import record_admission
+        reasons = []
+        for ref in papers:
+            text = self.text_states.get(ref,{})
+            missing = self.studies[ref] - self.excluded - self.settled
+            if (text.get("status") in {"pending","retryable_error","no_data"} or text.get("retry_at") is not None
+                    or not text.get("extraction_complete") or not text.get("extraction_enabled")):
+                reason = "publication text or extraction unsettled"
+            elif ref in self.route_blockers:
+                reason = self.route_blockers[ref]
+            elif missing:
+                reason = "incomplete or unresolved study: " + ", ".join(sorted(missing))
+            elif not self.studies[ref] - self.excluded:
+                reason = "no linked in-scope study"
+            else:
+                reason = "awaiting verification of collected evidence"
+            reasons.append((ref,reason))
+        record_admission(self.store,reasons)
+
     def ready(self, papers):
+        candidates = self.candidates(papers)
+        if self.trial:
+            from ThematicAtlases.runtime.settled_review import inspect_paper
+            return {p for p in candidates if inspect_paper(self.store,p).ready}
+        return candidates
+
+    def trial_order(self, papers):
+        if not self.trial:
+            return {}
+        # Choose affordable representatives of each stratum before spending a paper slot.
+        # SQLite incremental blobs expose inline payload length without decoding their data.
+        weights = {}
+        with self.store._connection() as db:
+            for study in {s for ref in papers for s in self.studies[ref] - self.excluded}:
+                attempt = self.attempts.get(study)
+                size = db.execute("SELECT sum(size) FROM checkpoint_streams WHERE attempt=? AND stream LIKE 'package/%'",
+                                  (attempt,)).fetchone()[0]
+                if size is None:
+                    row = db.execute("SELECT rowid FROM checkpoint_items WHERE stage='metadata_conversion' AND item_key=?",
+                                     (study,)).fetchone()
+                    if row:
+                        with db.blobopen("checkpoint_items", "payload", row[0], readonly=True) as blob:
+                            size = len(blob)
+                weights[study] = size or 0
+        costs = {ref:sum(weights[s] for s in self.studies[ref] - self.excluded)
+                 + (self.text_states.get(ref, {}).get("text_chars") or 0) for ref in papers}
+        ordered = sorted(papers, key=lambda ref:(costs[ref],ref))
+        chosen = []
+        from ThematicAtlases.runtime.settled_review import final_only, inspect_paper
+        for predicate in (lambda ref:self.text_states[ref].get("full_text_status")=="available",
+                          lambda ref:self.text_states[ref].get("usable_abstract"),
+                          lambda ref:len(self.studies[ref]-self.excluded)>1,
+                          lambda ref:costs[ref]>160000):
+            match = next((p for p in ordered if p not in chosen and predicate(p)
+                          and not final_only(self.store, "direct:" + p) and inspect_paper(self.store,p).ready), None)
+            if match:
+                chosen.append(match)
+        return {ref:index for index,ref in enumerate([*chosen,*[p for p in ordered if p not in chosen]])}
+
+    def candidates(self, papers):
         if self.strict:
             return {p for p in papers if p in self.eligible and self.studies[p] - self.excluded
                     and self.studies[p] - self.excluded <= self.settled}
@@ -144,12 +274,15 @@ def _study_key(collector, row, repositories):
     return f"{repo}:{accession}"
 
 
-def collect_known_studies(store, factory, repositories, publications=None, finished=lambda: False):
+def collect_known_studies(store, factory, repositories, publications=None, finished=lambda: False, *, review_session=None):
     """Convert cached, resolved studies in discovery order. Each item rechecks its own lock."""
     collector = factory.build_collector()
     from ThematicAtlases.runtime.views import CheckpointViews
     rows = CheckpointViews(store).discovery(publications=publications, wrapper=factory.epmc_wrapper_factory())
     known = collector.filter_accessions(rows, repositories)
+    if review_session is not None:
+        review_metadata.record_links(store, known, collector, repositories)
+        review_session.start_review(known)
     # Resolve previously mapped GEO samples/series through the ordinary cached
     # path. The later live discovery pass retains ownership of new links.
     groups = defaultdict(list)
@@ -212,8 +345,29 @@ class CollectionOverlap:
 
     def start_review(self, rows):
         if self.options is not None:
-            self.store.set_meta("pipeline_position", {"early_review": True})
-            self.task = self.pool.submit(copy_context().run, self.review, rows)
+            from ThematicAtlases.runtime.settled_review import settings
+            if settings(self.store) and self.store.get_meta("fibrosis_review_pause"):
+                return
+            self.store.set_meta("pipeline_position", {"early_review": True, "early_review_state":"running"})
+            self.task = self.pool.submit(copy_context().run, self._supervise, rows)
+
+    def _supervise(self, rows):
+        from ThematicAtlases.runtime.settled_review import settings
+        from ThematicAtlases.runtime.review_trial import Trial
+        from ThematicAtlases.runtime.review_usage import ReviewLimit
+        if not settings(self.store):
+            return self.review(rows)
+        try:
+            self.review(rows)
+        except ReviewLimit as error:
+            Trial(self.store).pause(str(error))
+            logger.info("Early review paused: %s", error)
+        except Exception as error:
+            Trial(self.store).pause(f"Review worker failed: {type(error).__name__}")
+            logger.exception("Early review worker failed")
+        finally:
+            if not self.store.get_meta("fibrosis_review_pause"):
+                self.store.set_meta("pipeline_position", {"early_review": False,"early_review_state":"stopped"})
 
     def notify(self, key):
         with self.condition:
@@ -230,28 +384,51 @@ class CollectionOverlap:
         try:
             with stage_worker_activity_lock(self.store.path.parent, "review"):
                 frontier = PublicationFrontier(rows, collector, self.repositories, self.store)
-                waiting = frontier.ready(frontier.eligible)
-                queue = sorted(waiting)
+                waiting = frontier.candidates(frontier.eligible)
+                ranks = frontier.trial_order(waiting)
+                queue = [(ranks.get(p,0),p) for p in waiting]
+                heapq.heapify(queue)
+                revision = 0
                 logger.info("Early review candidates=%d linked_papers=%d", len(queue), len(frontier.studies))
                 while not self.stopping.is_set():
                     with self.condition:
-                        self.condition.wait_for(lambda: queue or self.changed or self.stopping.is_set())
+                        self.condition.wait_for(lambda: queue or self.changed or self.stopping.is_set(),
+                                                timeout=5 if frontier.trial else None)
                         changed, self.changed = self.changed, set()
                     if self.stopping.is_set():
                         break
-                    if changed:
+                    affected = set()
+                    if frontier.trial:
+                        if self.store.get_meta("fibrosis_review_pause"):
+                            return
+                        revision, affected, collected = frontier.collection_changes(revision)
+                        changed.update(collected)
+                    if changed or affected:
                         changed = frontier.refresh(self.store, changed)
-                        affected = {p for k in changed for p in frontier.by_study.get(k, ())}
-                        for p in sorted(frontier.ready(affected) - waiting):
+                        affected.update(p for k in changed for p in frontier.by_study.get(k, ()))
+                        if frontier.trial:
+                            frontier.record_readiness(affected)
+                        for p in sorted(frontier.candidates(affected) - waiting):
                             waiting.add(p)
-                            heapq.heappush(queue, p)
+                            heapq.heappush(queue, (ranks.get(p,len(ranks)),p))
                     if not queue:
                         continue
-                    paper = heapq.heappop(queue)
+                    _, paper = heapq.heappop(queue)
                     waiting.remove(paper)
-                    if paper not in frontier.ready({paper}):
+                    if paper not in frontier.candidates({paper}):
                         continue
                     selected = frontier.selection({paper})
+                    if frontier.trial:
+                        from ThematicAtlases.runtime.settled_review import inspect_paper, final_only
+                        if final_only(self.store, f"{self.options['strategy']}:{paper}"):
+                            continue
+                        proof = inspect_paper(self.store,paper)
+                        from ThematicAtlases.runtime.settled_review import record_admission
+                        record_admission(self.store, [(paper, proof.reason or "settled")])
+                        if not proof.ready:
+                            continue
+                        if proof.rows is not None:
+                            selected = proof.rows
                     with reference_scope(self.store):
                         projected = collector.available_accession_metadata(selected, self.repositories, self.store)
                     ready = TracePublicationReviewResumer._resolved_metadata_publications(

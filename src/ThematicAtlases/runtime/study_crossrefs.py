@@ -1,5 +1,6 @@
 """Resolve unsupported study accessions only from the provider's series-level identity fields."""
 from collections import defaultdict
+from contextlib import closing
 import re
 
 from .conversion_records import projected_payload
@@ -50,6 +51,34 @@ def _generation(store):
         return db.execute('SELECT value FROM study_identity_generation WHERE id=1').fetchone()[0]
 
 
+def _study_headers(store, item):
+    """Read only series identity from validated block attempts which predate headers."""
+    from . import conversion_blocks as blocks
+    from .conversion_records import MINIML_CHECKPOINT_PAYLOAD_VERSION, MINIML_SCHEMA_VERSION
+    attempt = item.get("storage_attempt")
+    if attempt:
+        with store._connection() as db:
+            layout = blocks.read_json(db, attempt, "layout")
+            body = layout["body"]
+            if (body.get("miniml_checkpoint_payload_version") == MINIML_CHECKPOINT_PAYLOAD_VERSION
+                    and body.get("miniml_schema_version") == MINIML_SCHEMA_VERSION):
+                if layout.get("package_headers") is not None:
+                    return layout["package_headers"]
+                outcome = body.get("outcome") or {}
+                if outcome.get("execution") == "succeeded" and outcome.get("validation") == "valid":
+                    import ijson
+                    headers = []
+                    for index in range(layout["packages"]):
+                        series = ijson.sendable_list()
+                        with closing(ijson.items_coro(series, "series")) as parser:
+                            for block in blocks.read_blocks(db, attempt, f"package/{index}"):
+                                parser.send(block)
+                        if len(series) == 1 and isinstance(series[0], dict):
+                            headers.append({"series": {k: series[0][k] for k in ("iid", "accession") if k in series[0]}})
+                    return headers
+    return projected_payload(store, item)[2]
+
+
 def verified(store, sources, repositories):
     if not required(store) or not sources or not hasattr(store,'_connection'):
         return {}
@@ -58,12 +87,19 @@ def verified(store, sources, repositories):
     cached = getattr(store,'_study_crossref_index',None)
     if cached is None or cached[:2] != (generation,scope):
         hits = defaultdict(list)
+        previous = getattr(store, "_study_identity_attempts", {})
+        attempts = {}
         for item in store.items('metadata_conversion',summary=True):
             if item.get('status')!='available' or not item.get('package_count') or item['key'].split(':',1)[0] not in scope:
                 continue
-            _,_,headers=projected_payload(store,item)
-            for key in declared(item['key'], headers):
+            identity = (item['key'], item.get('storage_attempt') or item['legacy_version'])
+            aliases = previous.get(identity)
+            if aliases is None:
+                aliases = declared(item['key'], _study_headers(store, item))
+            attempts[identity] = aliases
+            for key in aliases:
                 hits[key].append(item['key'])
+        store._study_identity_attempts = attempts
         if generation != _generation(store):
             return {}
         cached = generation,scope,{key:v[0] for key,v in hits.items() if len(v)==1}

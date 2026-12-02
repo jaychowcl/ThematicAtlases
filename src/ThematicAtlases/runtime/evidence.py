@@ -13,6 +13,9 @@ def reference_text(store, publication_ref, text):
     publication = ((saved or {}).get("payload") or {}).get("publication") or {}
     digest = text_hash(text.get("text"))
     if not saved or text_hash(publication.get("text")) != digest:
+        from .settled_review import settings, StaleEvidence
+        if settings(store):
+            raise StaleEvidence("Review text differs from the collected publication")
         store.put("publication_text", key, 0, "available" if text.get("text") else "no_data",
                   payload={"contract_version": PUBLICATION_TEXT_CONTRACT_VERSION, "publication": {**{k: v for k, v in text.items() if k != "agentic_curator"},
                            "publication_text_ref": publication_ref}, "records": [],

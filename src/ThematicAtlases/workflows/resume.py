@@ -66,6 +66,10 @@ class ResumeAtlasWorkflow:
                        stop_before_review=stop_before_review or stop_after=='metadata')
         if stop_after is not None:
             options['stop_after'] = stop_after
+        from ThematicAtlases.runtime.settled_review import settings
+        if settings(store):
+            store.set_meta("fibrosis_review_stop", bool(options.get("stop_before_review")
+                           or stop_after not in {None,"review","harmonization"}))
         # Discovery reconstruction and cached metadata/text/review operations are
         # shared with create, so ordering, filtering and pruning cannot diverge.
         try:
@@ -75,12 +79,27 @@ class ResumeAtlasWorkflow:
                 from ThematicAtlases.workflows.collection_overlap import collect_known_studies
                 from ThematicAtlases.runtime.conversion_records import reference_scope
                 position = store.get_meta("pipeline_position") or {}
-                if (runner_mode() == "sequential" and position.get("discovery_complete")
+                from ThematicAtlases.runtime import settled_review
+                from ThematicAtlases.workflows.collection_overlap import managed_collection, current
+                trial = runner_mode() == "overlap" and settled_review.settings(store)
+                if ((runner_mode() == "sequential" or trial) and position.get("discovery_complete")
                         and position.get("stage") == "metadata" and manifest.get("collect_metadata", True)
                         and stop_after in {None, "metadata", "review", "harmonization"}):
                     store.set_meta("pipeline_position", {"stage": "metadata", "state": "running", "early_review": False})
-                    with reference_scope(store):
-                        collect_known_studies(store, context._runtime_factory, manifest.get("metadata_repositories"))
+                    repos = manifest.get("metadata_repositories")
+                    review_options = None
+                    if (trial and options.get("_thematic_review") and options.get("theme")
+                            and not options.get("stop_before_review") and not store.get_meta("fibrosis_review_pause")):
+                        review_options = dict(theme=options["theme"], reviewer=None,
+                            strategy=options.get("review_strategy","direct"), max_review_criteria=options.get("max_review_criteria",12),
+                            review_filter=options.get("review_filter","none"))
+                    with reference_scope(store), managed_collection(store, context._runtime_factory, repos,
+                            enabled=bool(review_options),review_options=review_options):
+                        session = current(store)
+                        if session:
+                            collect_known_studies(store, context._runtime_factory, repos, review_session=session)
+                        else:
+                            collect_known_studies(store, context._runtime_factory, repos)
                 datasets = context._collect_for_internal(options)
         except AtlasStagePause as pause:
             return context._pause_at_stage(trace=trace, stage=pause.stage, result=pause.result)

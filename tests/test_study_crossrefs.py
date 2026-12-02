@@ -22,3 +22,21 @@ def test_only_unique_provider_study_id_can_resolve_an_unsupported_link(tmp_path)
     add(2)
     assert not verified(store,['insdc:ERP10'],['geo'])
     assert project_records([original],store,['geo'])[0]['metadata_status']=='unsupported'
+
+
+def test_verified_old_block_alias_is_read_without_expanding_the_family(tmp_path, monkeypatch):
+    from ThematicAtlases.runtime import conversion_blocks as blocks
+    store = CheckpointStore(tmp_path / "atlas_run.sqlite3")
+    store.set_meta("review_metadata_policy", POLICY)
+    pkg = package("GSE42")
+    pkg["series"]["accession"].append({"database":"ENA", "value":"ERP42"})
+    fields = {"miniml_checkpoint_payload_version": MINIML_CHECKPOINT_PAYLOAD_VERSION,
+              "miniml_schema_version": MINIML_SCHEMA_VERSION}
+    store.put_conversion("geo:GSE42", 0, "available", packages=[pkg], fields=fields,
+                         outcome={"completeness":"complete","execution":"succeeded","validation":"valid"})
+    original = blocks.read_json
+    def read(db, attempt, stream):
+        assert not stream.startswith("package/"), "Old family was expanded to index a study alias"
+        return original(db, attempt, stream)
+    monkeypatch.setattr(blocks, "read_json", read)
+    assert verified(store, ["insdc:ERP42"], ["geo"]) == {"insdc:ERP42":"geo:GSE42"}

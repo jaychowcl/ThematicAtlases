@@ -318,7 +318,10 @@ class TracePublicationReviewResumer:
         strict = review_metadata.required(store)
         if strict:
             refs = {filterer.publication_text_ref(p) for row in accessions for p in row.get("publications", ())}
-            accessions = list(review_metadata.select_publications(accessions, review_metadata.eligible_proofs(store, refs)))
+            from ThematicAtlases.runtime import settled_review
+            eligible = (set(ref for ref in refs if settled_review.inspect_paper(store,ref).ready)
+                        if settled_review.settings(store) else review_metadata.eligible_proofs(store, refs))
+            accessions = list(review_metadata.select_publications(accessions, eligible))
         if require_resolved_metadata:
             accessions = self._resolved_metadata_publications(
                 accessions=accessions,

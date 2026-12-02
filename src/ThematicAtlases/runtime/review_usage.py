@@ -7,6 +7,10 @@ import os
 from agentic_curator.llm.generation import generation_recorder, operation_context
 
 
+class ReviewRepairExhausted(RuntimeError):
+    """The paper already consumed its one structured correction."""
+
+
 class ReviewLimit(RuntimeError):
     """The next model call would exceed a configured review stop condition."""
 
@@ -25,6 +29,10 @@ class ReviewUsage:
         self.store = store
         self.tokens = _setting("TA_REVIEW_TOKEN_LIMIT")
         self.failures = _setting("TA_REVIEW_FAILURE_LIMIT")
+        from .settled_review import settings
+        self.trial = settings(store)
+        if self.trial:
+            self.tokens, self.failures = self.trial["tokens"], self.trial["failures"]
         with store._connection() as db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("""CREATE TABLE IF NOT EXISTS review_model_calls(
@@ -36,6 +44,12 @@ class ReviewUsage:
             for name in ("finish_reason", "validation_reason", "reason_code"):
                 if name not in existing:
                     db.execute(f"ALTER TABLE review_model_calls ADD COLUMN {name} TEXT")
+            if self.trial:
+                for name, sql_type in (("reservation","INTEGER"), ("request_hash","TEXT"), ("response_json","TEXT"),
+                                       ("evidence_hash","TEXT"), ("chunk_hash","TEXT")):
+                    if name not in existing:
+                        db.execute(f"ALTER TABLE review_model_calls ADD COLUMN {name} {sql_type}")
+                db.execute("CREATE INDEX IF NOT EXISTS review_call_request ON review_model_calls(publication_id,evidence_hash,request_hash)")
 
     def check_failures(self):
         if self.failures is None:
@@ -53,7 +67,23 @@ class ReviewUsage:
 
     def event(self, event, fields):
         call = fields["call_id"]
+        if self.trial and event == "preflight_failed":
+            raise ReviewLimit(f"Token reservation unavailable ({fields.get('error_type')})")
+        held = None
         with self.store._connection() as db:
+            if self.trial and event == "lookup":
+                from .review_trial import Trial
+                Trial.check_open(db)
+                row = db.execute("""SELECT response_json FROM review_model_calls WHERE publication_id=?
+                    AND evidence_hash=? AND request_hash=? AND attempt=? AND state='received' AND total_tokens IS NOT NULL
+                    ORDER BY rowid DESC LIMIT 1""", (fields["publication_id"], fields["evidence_hash"],
+                    fields["request_hash"],fields.get("attempt",1))).fetchone()
+                if row and row[0]:
+                    return json.loads(row[0])
+                if db.execute("SELECT 1 FROM review_model_calls WHERE total_tokens IS NULL LIMIT 1").fetchone():
+                    raise ReviewLimit("Review has an unaccounted generation")
+                self._check_failures(db)
+                return None
             if event == "started":
                 db.execute("BEGIN IMMEDIATE")
                 if self.tokens is not None:
@@ -62,16 +92,39 @@ class ReviewUsage:
                         FROM review_model_calls""").fetchone()
                     if total >= self.tokens or unknown:
                         raise ReviewLimit(f"Review token limit {self.tokens}: {total} reported, {unknown} unaccounted calls")
+                if self.trial:
+                    from .review_trial import Trial
+                    Trial.check_open(db)
+                    reservation = fields.get("token_reservation")
+                    reported, unknown = db.execute("""SELECT coalesce(sum(total_tokens),0),
+                        count(*) FILTER(WHERE total_tokens IS NULL) FROM review_model_calls""").fetchone()
+                    if unknown or not isinstance(reservation,int) or reservation <= 0 or reported + reservation > self.tokens:
+                        raise ReviewLimit(f"Trial tokens: {reported} reported, {reservation} requested, {unknown} unaccounted")
+                    if fields.get("attempt",1) > 1 and db.execute("""SELECT 1 FROM review_model_calls
+                            WHERE publication_id=? AND attempt>1 LIMIT 1""",(fields["publication_id"],)).fetchone():
+                        raise ReviewRepairExhausted("Paper correction limit reached")
                 self._check_failures(db)
                 db.execute("""INSERT INTO review_model_calls(call_id,publication_id,operation,model,provider,attempt,state)
                               VALUES(?,?,?,?,?,?,'started')""", (call, fields.get("publication_id"),
                            fields.get("operation"), fields.get("model"), fields.get("provider"), fields.get("attempt")))
+                if self.trial:
+                    db.execute("""UPDATE review_model_calls SET reservation=?,request_hash=?,evidence_hash=?,chunk_hash=?
+                        WHERE call_id=?""", (reservation,fields.get("request_hash"),fields.get("evidence_hash"),
+                                            fields.get("chunk_hash"),call))
             elif event == "received":
                 usage = fields.get("usage") or {}
                 db.execute("""UPDATE review_model_calls SET state='received',provider_call_id=?,model_version=?,
                        input_tokens=?,output_tokens=?,thinking_tokens=?,cached_tokens=?,total_tokens=?,finish_reason=coalesce(?,finish_reason) WHERE call_id=?""",
                        (fields.get("provider_call_id"),fields.get("model_version"),
                         *(usage.get(k) for k in ("input_tokens","output_tokens","thinking_tokens","cached_tokens","total_tokens")),fields.get("finish_reason"),call))
+                if self.trial:
+                    total = usage.get("total_tokens")
+                    reserved = db.execute("SELECT reservation FROM review_model_calls WHERE call_id=?", (call,)).fetchone()
+                    if not isinstance(total,int) or total < 0 or not reserved or total > reserved[0]:
+                        held = "Model usage is missing or exceeds its reservation"
+                if self.trial and fields.get("response"):
+                    db.execute("UPDATE review_model_calls SET response_json=? WHERE call_id=?",
+                               (json.dumps({k:v for k,v in fields["response"].items() if k != "raw_response"},default=str),call))
             elif event == "validated":
                 db.execute("""UPDATE review_model_calls SET validation=?,attempt=?,finish_reason=coalesce(?,finish_reason),
                               validation_reason=?,reason_code=? WHERE call_id=?""",
@@ -82,6 +135,10 @@ class ReviewUsage:
                            (fields.get("error_type"),call))
 
 
+        if held:
+            raise ReviewLimit(held)
+
+
 def reported_usage(store):
     """Include provider receipts in the final summary, preserving unreported counters as null."""
     if not hasattr(store, '_connection'):
@@ -89,7 +146,8 @@ def reported_usage(store):
     with store._connection() as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='review_model_calls'").fetchone():
             return {}
-        calls = [dict(r) for r in db.execute("SELECT * FROM review_model_calls ORDER BY rowid")]
+        calls = [{k:r[k] for k in r.keys() if k != "response_json"} for r in db.execute(
+            "SELECT * FROM review_model_calls ORDER BY rowid")]
     fields = ('input_tokens','output_tokens','thinking_tokens','cached_tokens','total_tokens')
     totals = {}
     for name in fields:
@@ -100,13 +158,18 @@ def reported_usage(store):
 
 
 @contextmanager
-def account_review(store, publication_id):
+def account_review(store, publication_id, proof=None):
     if not hasattr(store, "_connection"):
         yield
         return
     ledger = ReviewUsage(store)
-    with generation_recorder(ledger.event), operation_context(run_id=store.path.parent.name,
-            stage="thematic_review", publication_id=publication_id):
+    def record(event, fields):
+        if proof and event in {"lookup", "started"}:
+            proof.check()
+        return ledger.event(event, fields)
+    with generation_recorder(record), operation_context(run_id=store.path.parent.name,
+            stage="thematic_review", publication_id=publication_id, bounded_review=bool(proof),
+            evidence_hash=proof.identity if proof else None):
         yield
 
 

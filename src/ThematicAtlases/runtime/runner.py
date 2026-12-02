@@ -37,19 +37,26 @@ def trace_runner(directory, owner):
         yield
         return
     mode = runner_mode()
+    sealed_trial = False
     manifest = directory / "00_run_manifest.json"
     if manifest.is_file():
         from .contracts import validate_trace
         configuration = validate_trace(directory)
         changes = (configuration.get("runtime_provenance") or {}).get("implementation_transitions", ())
         if changes:
-            sealed = changes[-1].get("operating_settings", {}).get("TA_RUNNER_MODE")
+            operating = changes[-1].get("operating_settings", {})
+            if operating.get("TA_REVIEW_PAPER_LIMIT"):
+                sealed_trial = True
+                required = {"SCIENTIFIC_PROVIDER_SHARED_LIMITS":"atlas", "TA_METADATA_WORKERS":"1"}
+                if any(operating.get(k) != v or os.getenv(k) != v for k,v in required.items()):
+                    raise RunnerBusy("Use the sealed continuation environment for shared API limits and one converter")
+            sealed = operating.get("TA_RUNNER_MODE")
             if sealed is not None:
                 if sealed not in {"sequential", "overlap"} or mode not in {None, sealed}:
                     raise ValueError("TA_RUNNER_MODE conflicts with the sealed trace")
                 mode = sealed
     name = hashlib.sha256(directory.name.encode()).hexdigest()
-    exclusive = mode == "sequential"
+    exclusive = mode == "sequential" or sealed_trial
     directory.parent.mkdir(parents=True, exist_ok=True)
     with ExitStack() as locks:
         # Keep trace-root directories available for trace discovery by older clients.

@@ -38,7 +38,12 @@ def record_links(store, records, collector, repositories):
     """Replace membership atomically after discovery, before resolution or family merging."""
     if required(store):
         store.set_meta('review_crossref_repositories',list(repositories))
-        store.replace_review_study_links(study_links(records, collector, repositories))
+        from . import settled_review
+        links = study_links(records, collector, repositories)
+        if settled_review.settings(store):
+            settled_review.register(store, records, links)
+        else:
+            store.replace_review_study_links(links)
 
 
 def resolve_studies(store, keys):

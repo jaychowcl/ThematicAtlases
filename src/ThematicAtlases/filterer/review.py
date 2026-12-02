@@ -239,7 +239,31 @@ class PublicationTextReviewer:
         from ThematicAtlases.runtime import review_metadata
         strict = review_metadata.required(checkpoint_store)
         from agentic_curator.curators.thematic_reviewer import fibrosis_policy
-        if strict:
+        from ThematicAtlases.runtime import settled_review
+        trial = settled_review.settings(checkpoint_store)
+        if trial:
+            if checkpoint_store.get_meta("fibrosis_review_stop"):
+                return {}
+            from ThematicAtlases.runtime.review_usage import ReviewLimit
+            paused = checkpoint_store.get_meta("fibrosis_review_pause")
+            if paused:
+                raise ReviewLimit(paused["reason"])
+            eligible = {}
+            admission = []
+            for ref in publication_texts:
+                context = contexts.get(ref, {})
+                proof = settled_review.inspect_paper(checkpoint_store, ref, context.get("collected_study_attempts", {}))
+                if proof.ready and review_metadata.matches(checkpoint_store, context, proof.inputs["attempts"]):
+                    contexts[ref] = {**context, "collected_evidence_sha256":proof.identity,
+                                     "source_study_links":proof.inputs["original_links"]}
+                    eligible[ref] = proof.text
+                admission.append((ref, "settled" if ref in eligible else proof.reason or "study projection changed"))
+            if admission:
+                settled_review.record_admission(checkpoint_store, admission)
+            publication_texts = eligible
+            if not eligible:
+                return {}
+        elif strict:
             if fibrosis_policy.applies(theme):
                 contexts = review_metadata.with_link_identity(checkpoint_store, contexts)
             proofs = review_metadata.eligible_proofs(checkpoint_store, publication_texts)
@@ -309,7 +333,7 @@ class PublicationTextReviewer:
                 else nullcontext()
             )
             with item_lock:
-                if strict:
+                if strict and not trial:
                     current = review_metadata.eligible_proofs(checkpoint_store, [publication_ref])
                     if 'source_study_links' in context and context['source_study_links'] != sorted(
                             checkpoint_store.review_study_links([publication_ref]).get(publication_ref, ())):

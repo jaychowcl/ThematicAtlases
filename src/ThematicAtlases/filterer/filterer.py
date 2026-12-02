@@ -252,11 +252,21 @@ class AtlasFilterer:
     ) -> tuple[list[dict], dict]:
         logger.info("Atlas filter_jsons progress stage=review-publication-texts")
         owner = self._publication_text_reviewer
-        from ThematicAtlases.runtime import review_metadata
+        from ThematicAtlases.runtime import review_metadata, settled_review
         strict = review_metadata.required(checkpoint_store)
+        trial = settled_review.settings(checkpoint_store)
         candidates = publication_texts
         if strict:
-            proofs = review_metadata.eligible_proofs(checkpoint_store, publication_texts)
+            if trial:
+                proofs = {}
+                for ref in publication_texts:
+                    snapshot = settled_review.inspect_paper(checkpoint_store, ref)
+                    if snapshot.ready:
+                        proofs[ref] = snapshot.inputs["attempts"]
+                    else:
+                        settled_review.record_admission(checkpoint_store, [(ref, snapshot.reason)])
+            else:
+                proofs = review_metadata.eligible_proofs(checkpoint_store, publication_texts)
             candidates = {ref: text for ref, text in publication_texts.items() if ref in proofs}
 
         from agentic_curator.curators.thematic_reviewer import fibrosis_policy
@@ -292,6 +302,8 @@ class AtlasFilterer:
         if review_snapshot is not None:
             review_options["review_snapshot"] = review_snapshot
         reviewed = self._publication_text_reviewer.review_publication_texts(**review_options)
+        if trial:
+            reviewed = settled_review.current_decisions(checkpoint_store, reviewed, contexts)
         if review_snapshot is not None:
             if strict:
                 review_snapshot.defer(set(candidates) - reviewed.keys())

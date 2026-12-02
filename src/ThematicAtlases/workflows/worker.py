@@ -679,6 +679,10 @@ class TraceStageWorker:
         return store.get_meta("pipeline_position", {}).get("state") == "paused"
 
     def _worker_allowed(self, store) -> bool:
+        from ThematicAtlases.runtime.settled_review import settings
+        if getattr(self, "_stage", None) == "review" and settings(store):
+            if store.get_meta("fibrosis_review_stop") or store.get_meta("fibrosis_review_pause"):
+                return False
         if self._explicitly_paused(store):
             return True
         from .collection_overlap import review_phase

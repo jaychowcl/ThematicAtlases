@@ -37,6 +37,21 @@ class PublicationTextStage:
     ) -> dict:
         import inspect
         stage_owner = self.owner
+        from ThematicAtlases.runtime import settled_review
+        if settled_review.settings(checkpoint_store):
+            # Discovery owns all text requests and accession extraction on this trace.
+            found = {}
+            for row in jsons:
+                for publication in row.get(PUBLICATIONS, []):
+                    ref = stage_owner.publication_text_ref(publication)
+                    key = f"{publication.get('source', '')}:{publication.get('epmc_id', '')}"
+                    item = checkpoint_store.get("publication_text", key)
+                    if settled_review.settled_text(item):
+                        pub = item["payload"]["publication"]
+                        text = {k:pub[k] for k in ("text", "text_source", "full_text_status")}
+                        if ref not in found or (text["full_text_status"] == "available" and found[ref]["full_text_status"] != "available"):
+                            found[ref] = {**text, "checkpoint_key":key}
+            return found
         publication_texts = dict(publication_texts or {})
         publications = []
         publication_index = {}

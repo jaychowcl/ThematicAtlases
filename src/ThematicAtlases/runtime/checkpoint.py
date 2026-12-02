@@ -726,6 +726,9 @@ class CheckpointStore:
         fields = {
             "publication_text": "json_extract(payload,'$.next_retry_at') AS retry_at, "
                                 "json_extract(payload,'$.extraction_complete') AS extraction_complete, "
+                                "json_extract(payload,'$.extraction_enabled') AS extraction_enabled, "
+                                "length(json_extract(payload,'$.publication.text')) AS text_chars, "
+                                "json_extract(payload,'$.publication.full_text_status') AS full_text_status, "
                                 "(json_extract(payload,'$.publication.text_source')='abstractText' AND "
                                 "length(trim(json_extract(payload,'$.publication.text')))>0) AS usable_abstract",
             "pubmed_gds_links": "json_extract(payload,'$.target_uids') AS target_uids",
