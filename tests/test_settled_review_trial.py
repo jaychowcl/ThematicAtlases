@@ -169,6 +169,33 @@ def test_protected_review_targets_are_final_only(tmp_path):
     assert not final_only(store, "direct:1")
 
 
+def test_full_text_keeps_independently_collected_abstract_and_link_targets(tmp_path):
+    from ThematicAtlases.runtime.review_trial import Trial
+    from ThematicAtlases.runtime.settled_review import inspect_paper
+    store, factory, rows = trial_store(tmp_path)
+    item = store.get("publication_text", "MED:1")["payload"]
+    item["publication"].update(text="Article body.", text_source="fullTextXML", full_text_status="available",
+                               abstractText="Separate cohort annotation.", full_text_links=["https://example.org/dataset"])
+    item["text_sha256"] = text_hash("Article body.")
+    store.put("publication_text","MED:1",1,"available",item)
+    review_metadata.record_links(store,rows,factory.build_collector(),["geo"])
+    proof = inspect_paper(store,"1")
+    assert proof.ready
+    article = Trial(store).chunks(proof,"input").article("Article body.")
+    assert "Separate cohort annotation." in article and "https://example.org/dataset" in article
+    from ThematicAtlases.runtime.settled_review import current_decisions
+    texts = {"1":{**proof.text, "agentic_curator":{"judgement":"unsure"}}}
+    contexts = {"1":{"collected_evidence_sha256":proof.identity, "collected_study_attempts":proof.inputs["attempts"]}}
+    delivery = current_decisions(store,texts,contexts,include_sections=True)["1"]
+    assert delivery["text"] == article and delivery["review_text_sections"][-1]["field"] == "full_text_links/0"
+    assert store.get("publication_text","MED:1")["payload"]["publication"]["text"] == "Article body."
+    item["publication"]["abstractText"] = "A revised cohort annotation."
+    store.put("publication_text","MED:1",1,"available",item)
+    review_metadata.record_links(store,rows,factory.build_collector(),["geo"])
+    revised = inspect_paper(store,"1")
+    assert revised.ready and revised.identity != proof.identity
+
+
 def test_reuse_requires_every_completed_chunk(tmp_path):
     from ThematicAtlases.runtime.review_trial import Trial
     from ThematicAtlases.runtime.settled_review import inspect_paper

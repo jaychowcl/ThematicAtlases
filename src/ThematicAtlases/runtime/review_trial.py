@@ -93,17 +93,10 @@ class ChunkReceipts:
                        (self.proof.ref,self.input_hash,chunk_hash,self.trial.store._json(result)))
 
     def article(self, primary):
-        from .evidence import text_hash
-        parts, seen = [primary], {text_hash(primary)}
-        for key, expected, *_ in self.proof.inputs["text_routes"]:
-            current = self.trial.store.get("publication_text", key)
-            text = ((current or {}).get("payload") or {}).get("publication", {}).get("text")
-            if text_hash(text) != expected:
-                raise StaleEvidence("Publication text changed")
-            if expected not in seen:
-                parts.append(text)
-                seen.add(expected)
-        return "\n\n".join(parts)
+        from .settled_review import collected_article
+        if self.proof.text["text"] != primary:
+            raise StaleEvidence("Publication text changed")
+        return collected_article(self.proof)[0]
 
     def packages(self):
         from .conversion_records import projected_payload

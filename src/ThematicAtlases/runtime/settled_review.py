@@ -73,13 +73,48 @@ def register(store, records, links):
                        ((ref,key) for ref,keys in links.items() for key in keys))
 
 
-def current_decisions(store, texts, contexts):
+def source_sections(pub):
+    for name in ("text", "title", "abstractText", "abstract"):
+        value = pub.get(name)
+        if isinstance(value, str) and value.strip():
+            yield name, value
+    for index, link in enumerate(pub.get("full_text_links") or ()):
+        if isinstance(link, str) and link:
+            yield f"full_text_links/{index}", link
+
+
+def collected_article(proof):
+    """Join distinct collected text while retaining each section's original route and digest."""
+    parts, locations = [], []
+    for route, name, sha in proof.inputs["publication_sections"]:
+        if not locations or locations[-1]["route"] != route:
+            saved = proof.store.get("publication_text", route)
+            fields = dict(source_sections(((saved or {}).get("payload") or {}).get("publication") or {}))
+        value = fields.get(name)
+        if value is None or text_hash(value) != sha:
+            raise StaleEvidence("Collected publication section changed")
+        location = next(((i, part.index(value)) for i,part in enumerate(parts) if value in part), None)
+        if location is None:
+            location = len(parts), 0
+            parts.append(value)
+        locations.append({"route":route,"field":name,"sha256":sha,"part":location[0],"offset":location[1]})
+    return "\n\n".join(parts), locations
+
+
+def current_decisions(store, texts, contexts, *, include_sections=False):
     """Only pass a decision to the final filter while its evidence still matches."""
     current = {}
     for ref, paper in texts.items():
         context = contexts[ref]
         proof = inspect_paper(store, ref, context.get("collected_study_attempts", {}))
         if proof.ready and proof.identity == context.get("collected_evidence_sha256") and paper.get("agentic_curator"):
+            if include_sections:
+                try:
+                    text, locations = collected_article(proof)
+                    proof.check()
+                except StaleEvidence:
+                    continue
+                paper = {**paper, "text":text, "review_text_sections":locations}
             current[ref] = paper
     return current
 
@@ -279,7 +314,11 @@ def inspect_paper(store, ref, context_studies=()):
                     return block("pending ENA enrichment: " + study)
     _, key, text = min(texts, key=lambda row:row[:2])
     paper.text = {**text, "checkpoint_key":key}
+    by_key = {route[0]: pub for route,pub in zip(routes,pubs)}
+    section_order = [key, *(route for route in by_key if route != key)]
+    sections = [[route, name, text_hash(value)] for route in section_order for name,value in source_sections(by_key[route])]
     paper.inputs = {"version": 1, "coverage":"all-collected-v1", "text_routes":witnesses,
+                    "publication_sections":sections,
                     "original_links":sorted(raw), "resolved":{k:sorted(v) for k,v in sorted(resolved.items())},
                     "excluded":sorted(excluded), "attempts":attempts, "selected_text":key}
     return paper

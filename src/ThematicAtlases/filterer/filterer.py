@@ -302,12 +302,14 @@ class AtlasFilterer:
         if review_snapshot is not None:
             review_options["review_snapshot"] = review_snapshot
         reviewed = self._publication_text_reviewer.review_publication_texts(**review_options)
-        if trial:
+        if trial and review_snapshot is not None:
             reviewed = settled_review.current_decisions(checkpoint_store, reviewed, contexts)
         if review_snapshot is not None:
             if strict:
                 review_snapshot.defer(set(candidates) - reviewed.keys())
             review_snapshot.finish(accessions, reviewed)
+        if trial:
+            reviewed = settled_review.current_decisions(checkpoint_store, reviewed, contexts, include_sections=True)
         if strict:
             publication_texts = {
                 ref: reviewed[ref] if ref in reviewed else {
