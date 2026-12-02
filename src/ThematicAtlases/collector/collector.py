@@ -232,8 +232,10 @@ class AtlasCollector:
     ) -> list[dict]:
         if retry_tags is not None:
             raise ValueError("Identifier retry tags are retired; retry metadata_conversion for the whole study")
+        from ThematicAtlases.runtime.study_crossrefs import project_records
+        selected = self._selected_metadata_repositories(metadata_repositories)
         return MetadataStage(self).run(MetadataRequest(
-            jsons=jsons,
+            jsons=project_records(jsons,checkpoint_store,selected),
             metadata_repositories=metadata_repositories,
             checkpoint_store=checkpoint_store,
             retry_tags=retry_tags,
@@ -247,9 +249,10 @@ class AtlasCollector:
     ) -> list[dict]:
         """Overlay completed repository metadata without performing downloads."""
         selected = self._selected_metadata_repositories(metadata_repositories)
+        from ThematicAtlases.runtime.study_crossrefs import project_records
         records = []
         grouped = {}
-        for ordinal, original_record in enumerate(jsons):
+        for ordinal, original_record in enumerate(project_records(jsons,checkpoint_store,selected)):
             record = {**original_record, "_atlas_discovery_ordinal": ordinal}
             if str(record.get("metadata_status") or "").lower() == "unsupported":
                 records.append(record)

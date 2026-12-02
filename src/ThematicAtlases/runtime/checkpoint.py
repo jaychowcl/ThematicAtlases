@@ -526,7 +526,7 @@ class CheckpointStore:
             self._inline_trace = False
 
     def put_conversion(self, key, ordinal, status, *, packages, fields, package_headers=None, outcome=blocks.ABSENT,
-                       last_failure=blocks.ABSENT, provenance=blocks.ABSENT, storage_attempt=None, error=None,
+                       last_failure=blocks.ABSENT, provenance=blocks.ABSENT, storage_attempt=None, expected_attempt=None, error=None,
                        error_type=None, failure_category=None):
         if status not in CHECKPOINT_STATUSES:
             raise ValueError(f"unsupported checkpoint status: {status!r}")
@@ -536,6 +536,11 @@ class CheckpointStore:
         try:
             with self._lock, self._connection() as db:
                 db.execute("BEGIN IMMEDIATE")
+                if expected_attempt is not None:
+                    current = db.execute("SELECT json_extract(payload,'$.attempt') FROM checkpoint_items "
+                                         "WHERE stage='metadata_conversion' AND item_key=?", (key,)).fetchone()
+                    if not current or current[0] != expected_attempt:
+                        raise ValueError('The source conversion attempt has been superseded')
                 marker = blocks.write_conversion(db, packages=packages, fields=fields, outcome=outcome,
                                                  last_failure=last_failure, package_headers=package_headers,
                                                  attempt=storage_attempt)

@@ -127,6 +127,13 @@ class MetadataConversionAdapter:
                     overlap.notify(key)
                 result.extend(self._project(record,store,store.get(STAGE,key,summary=True)))
                 return result
+            if state == 'provider_recovery' and project and has_packages(saved) and isinstance(store, CheckpointStore):
+                from ThematicAtlases.runtime.preparation_repairs import repair
+                if repair(store, key, saved, self, converter):
+                    if overlap is not None:
+                        overlap.notify(key)
+                    result.extend(self._project(record,store,store.get(STAGE,key,summary=True)))
+                    return result
             if self.repository == "geo" and hasattr(store, "set_meta"):
                 from meta_standards_converter.sources.geo import revalidate_geo_source
                 signature_key = "geo_parse_source/" + accession
@@ -212,6 +219,9 @@ class MetadataConversionAdapter:
             if (status == "retryable_error" and error.get("error_type") == "ParseError"
                     and key.startswith("geo:") and "next_retry_at" not in fields and store is not None):
                 from datetime import datetime, timezone
+                signature = store.get_meta("geo_parse_source/" + accession) if hasattr(store, "get_meta") else None
+                if signature and signature.get("source"):
+                    fields["geo_parse_source"] = signature["source"]
                 from ThematicAtlases.runtime.metadata_recovery import retry_at
                 prior = store.get(STAGE, key, summary=True) or {}
                 fields["next_retry_at"] = retry_at({"key":key, "status":status, "error_type":"ParseError",

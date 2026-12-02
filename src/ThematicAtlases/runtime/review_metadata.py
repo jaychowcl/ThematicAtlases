@@ -37,6 +37,7 @@ def study_links(records, collector, repositories):
 def record_links(store, records, collector, repositories):
     """Replace membership atomically after discovery, before resolution or family merging."""
     if required(store):
+        store.set_meta('review_crossref_repositories',list(repositories))
         store.replace_review_study_links(study_links(records, collector, repositories))
 
 
@@ -49,6 +50,12 @@ def resolve_studies(store, keys):
         roots = row.get("gse_accessions") or []
         if row.get("status") == "available" and roots and all(re.fullmatch(r"GSE[0-9]+", acc) for acc in roots):
             resolved[key] = {f"geo:{acc}" for acc in roots}
+    if hasattr(store, 'get_meta'):
+        scope=store.get_meta('review_crossref_repositories') or ()
+        foreign={key for key in keys if key.split(':',1)[0] not in scope}
+        if foreign and scope:
+            from .study_crossrefs import verified
+            resolved.update({key:{target} for key,target in verified(store,foreign,scope).items()})
     return resolved
 
 
@@ -96,6 +103,11 @@ def projected_attempt(record):
     if getattr(receipt, "index", None) is not None and record.get("accession_metadata"):
         return receipt.key, receipt.attempt or receipt.get("attempt_id")
     return None
+
+
+def with_link_identity(store,contexts):
+    links=store.review_study_links(contexts)
+    return {ref:{**context,'source_study_links':sorted(links.get(ref,()))} for ref,context in contexts.items()}
 
 
 def select_publications(records, refs):
