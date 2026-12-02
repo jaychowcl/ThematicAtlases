@@ -166,6 +166,11 @@ class ReviewSnapshot:
             db.executemany("UPDATE review_publications SET input_hash=? WHERE ref=?",
                            ((digest, ref) for ref, digest in hashes.items()))
 
+    def defer(self, refs):
+        if refs:
+            with self.store._connection() as db:
+                db.executemany("DELETE FROM review_publications WHERE ref=?", ((ref,) for ref in refs))
+
     def finish(self, accessions, publication_texts):
         self.store.set_meta("review_snapshot_state", "finished")
         if self.trace.debug_snapshots:

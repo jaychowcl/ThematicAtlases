@@ -149,7 +149,8 @@ class PublicationTextReviewer:
             prune_accessions=prune_accessions,
         )
 
-    def publication_review_contexts(self, accessions: list[dict]) -> dict:
+    def publication_review_contexts(self, accessions: list[dict], *, complete_metadata=False) -> dict:
+        from ThematicAtlases.runtime.review_metadata import projected_attempt
         from ThematicAtlases.runtime.conversion_records import record_package
         contexts = {}
 
@@ -170,6 +171,15 @@ class PublicationTextReviewer:
                         "metadata_statuses": {},
                     },
                 )
+                if complete_metadata:
+                    observed = context.setdefault("collected_study_attempts", {})
+                    for evidence in (record, *record.get("metadata_alternatives", ())):
+                        attempt = projected_attempt(evidence)
+                        if attempt and attempt[1]:
+                            observed[attempt[0]] = attempt[1]
+                            observed.update(getattr(evidence.get("metadata_conversion"), "equivalent_studies", {}))
+                        else:
+                            context["incomplete_metadata"] = True
                 if not context["title"] and publication.get("title"):
                     context["title"] = publication.get("title", "")
                 accession = self._capability_registry.review_identity(
@@ -218,6 +228,14 @@ class PublicationTextReviewer:
     ) -> dict:
         self.validate_options(theme=theme, review_filter=review_filter, strategy=strategy)
         validate_max_review_criteria(max_review_criteria)
+        from ThematicAtlases.runtime import review_metadata
+        strict = review_metadata.required(checkpoint_store)
+        if strict:
+            proofs = review_metadata.eligible_proofs(checkpoint_store, publication_texts)
+            publication_texts = {ref: pub for ref, pub in publication_texts.items()
+                                 if review_metadata.matches(checkpoint_store, contexts.get(ref, {}), proofs.get(ref))}
+            if not publication_texts:
+                return {}
         reviewer = reviewer if reviewer is not None else self._reviewer(max_review_criteria=max_review_criteria)
         declared_cap = getattr(reviewer, "MAX_CRITERIA", getattr(reviewer, "max_criteria", 12))
         if declared_cap != max_review_criteria:
@@ -280,6 +298,10 @@ class PublicationTextReviewer:
                 else nullcontext()
             )
             with item_lock:
+                if strict:
+                    current = review_metadata.eligible_proofs(checkpoint_store, [publication_ref])
+                    if not review_metadata.matches(checkpoint_store, context, current.get(publication_ref)):
+                        continue
                 outcome = self._review_checkpoint_item(
                     publication_ref=publication_ref,
                     publication_text=publication_text,

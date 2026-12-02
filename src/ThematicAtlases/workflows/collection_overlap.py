@@ -8,6 +8,7 @@ import logging
 import os
 from threading import Condition, Event
 
+from ThematicAtlases.runtime import review_metadata
 from ThematicAtlases.runtime.conversion_records import reference_scope
 from ThematicAtlases.runtime.conversion_scope import excluded_keys
 
@@ -15,8 +16,8 @@ logger = logging.getLogger(__name__)
 _current = ContextVar("atlas_collection_overlap", default=None)
 
 
-def review_phase(position):
-    return position.get("phase") == "datalinks" or (
+def review_phase(position, *, strict=False):
+    return (not strict and position.get("phase") == "datalinks") or (
         position.get("early_review") is True and position.get("stage") == "metadata"
         and position.get("state") == "running"
     )
@@ -33,6 +34,8 @@ class PublicationFrontier:
         from ThematicAtlases.filterer.filterer import AtlasFilterer
         from .worker import TraceStageWorker
         self.records = records
+        self.strict = review_metadata.required(store)
+        self.identity = AtlasFilterer.publication_text_ref if self.strict else AtlasFilterer.publication_key
         self.by_publication = defaultdict(list)
         self.by_study = defaultdict(set)
         self.studies = defaultdict(set)
@@ -42,18 +45,21 @@ class PublicationFrontier:
         ])
         for index, row in enumerate(records):
             repo = collector.metadata_repository(row, repositories)
+            if not repo and self.strict:
+                repo = collector.unsupported_metadata_repository(row)
             if not repo:
                 continue
             accession = str(row["datalink_id"]).upper()
             if repo == "geo" and not accession.startswith("GSE"):
                 mapping = indirect.get(accession, {})
-                if mapping.get("status") == "no_data":
+                if not self.strict and mapping.get("status") == "no_data":
                     continue
-                accession = mapping.get("gse_accession") or accession
+                if mapping.get("status") == "available":
+                    accession = mapping.get("gse_accession") or accession
             key = f"{repo}:{accession}"
             for pub in row.get("publications", ()):
-                identity = AtlasFilterer.publication_key(pub)
-                pubs[identity] = pub
+                identity = self.identity(pub)
+                pubs[AtlasFilterer.publication_key(pub)] = pub
                 self.by_publication[identity].append(index)
                 self.by_study[key].add(identity)
                 self.studies[identity].add(key)
@@ -63,13 +69,16 @@ class PublicationFrontier:
         texts = store.item_states("publication_text", refs)
         graphs = store.item_states("pubmed_gds_links", [str(p["pmid"]) for p in pubs.values() if p.get("pmid")])
         summaries = store.item_states("gds_summaries", [str(uid) for g in graphs.values() for uid in g["target_uids"]])
-        self.eligible = set()
-        for identity, pub in pubs.items():
+        self.eligible = set(self.studies)
+        for pub in pubs.values():
+            identity = self.identity(pub)
             ref = text_key(pub)
             text = texts.get(ref, {})
             if links.get(ref, {}).get("status") not in TraceStageWorker.TERMINAL_DATALINK_STATUSES:
+                self.eligible.discard(identity)
                 continue
             if text.get("status") != "available" or not text.get("extraction_complete"):
+                self.eligible.discard(identity)
                 continue
             if pub.get("pmid"):
                 graph = graphs.get(str(pub["pmid"]), {})
@@ -77,26 +86,47 @@ class PublicationFrontier:
                     summaries.get(str(uid), {}).get("status") not in {"available", "no_data"}
                     for uid in graph.get("target_uids", ())
                 ):
-                    continue
-            self.eligible.add(identity)
+                    self.eligible.discard(identity)
         self.settled = set()
+        self.excluded = set()
+        self.unresolved = {key for key in self.by_study if key.startswith(("geo:GSM", "geo:GDS"))}
         self.refresh(store, self.by_study)
 
     def refresh(self, store, keys):
+        if self.strict:
+            keys = set(keys)
+            # Conversion notifications arrive under the GSE. Resolve an initially
+            # pending sample or dataset before choosing affected papers.
+            for raw, root in review_metadata.resolve_studies(store, self.unresolved).items():
+                papers = self.by_study.pop(raw)
+                self.by_study[root].update(papers)
+                for paper in papers:
+                    self.studies[paper].discard(raw)
+                    self.studies[paper].add(root)
+                self.unresolved.discard(raw)
+                keys.add(root)
+            self.excluded.difference_update(keys)
+            self.excluded.update(review_metadata.exclusions(store, keys))
+            self.settled.difference_update(keys)
+            self.settled.update(review_metadata.complete_attempts(store, keys))
+            return keys
         states = store.item_states("metadata_conversion", keys)
         self.settled.difference_update(keys)
         self.settled.update(k for k, s in states.items() if s["status"] in {"available", "no_data"})
         self.settled.update(excluded_keys(store))
+        return keys
 
     def ready(self, papers):
+        if self.strict:
+            return {p for p in papers if p in self.eligible and self.studies[p] - self.excluded
+                    and self.studies[p] - self.excluded <= self.settled}
         return {p for p in papers if p in self.eligible and self.studies[p] <= self.settled}
 
     def selection(self, papers):
-        from ThematicAtlases.filterer.filterer import AtlasFilterer
         indices = sorted({i for p in papers for i in self.by_publication[p]})
         return [{**self.records[i], "publications": [
             pub for pub in self.records[i]["publications"]
-            if AtlasFilterer.publication_key(pub) in papers
+            if self.identity(pub) in papers
         ]} for i in indices]
 
 
@@ -195,7 +225,7 @@ class CollectionOverlap:
                     if self.stopping.is_set():
                         break
                     if changed:
-                        frontier.refresh(self.store, changed)
+                        changed = frontier.refresh(self.store, changed)
                         affected = {p for k in changed for p in frontier.by_study.get(k, ())}
                         for p in sorted(frontier.ready(affected) - waiting):
                             waiting.add(p)
@@ -219,7 +249,8 @@ class CollectionOverlap:
                         if model is None:
                             model = reviewer._reviewer(max_review_criteria=self.options["max_review_criteria"])
                         reviewer.review_publication_texts(
-                            publication_texts=texts, contexts=reviewer.publication_review_contexts(attached),
+                            publication_texts=texts, contexts=reviewer.publication_review_contexts(
+                                attached, **({"complete_metadata": True} if frontier.strict else {})),
                             checkpoint_store=self.store, **{**self.options, "reviewer": model})
         except StageWorkerBusy:
             logger.info("Existing review worker owns this trace")

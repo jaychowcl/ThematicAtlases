@@ -113,7 +113,8 @@ class AtlasFilterer:
             publication.get("doi", ""),
         )
 
-    def publication_text_ref(self, publication: dict) -> str:
+    @staticmethod
+    def publication_text_ref(publication: dict) -> str:
         publication_text_ref = str(publication.get("publication_text_ref", "")).strip()
 
         if publication_text_ref:
@@ -251,13 +252,30 @@ class AtlasFilterer:
     ) -> tuple[list[dict], dict]:
         logger.info("Atlas filter_jsons progress stage=review-publication-texts")
         owner = self._publication_text_reviewer
+        from ThematicAtlases.runtime import review_metadata
+        strict = review_metadata.required(checkpoint_store)
+        candidates = publication_texts
+        if strict:
+            proofs = review_metadata.eligible_proofs(checkpoint_store, publication_texts)
+            candidates = {ref: text for ref, text in publication_texts.items() if ref in proofs}
+
+        def build_contexts(records):
+            if not strict:
+                return owner.publication_review_contexts(accessions=records)
+            contexts = owner.publication_review_contexts(
+                accessions=review_metadata.select_publications(records, candidates), complete_metadata=True)
+            for ref in list(candidates):
+                if not review_metadata.matches(checkpoint_store, contexts.get(ref, {}), proofs[ref]):
+                    del candidates[ref]
+            return contexts
+
         if review_snapshot is None:
-            contexts = owner.publication_review_contexts(accessions=accessions)
+            contexts = build_contexts(accessions)
         else:
-            with review_snapshot.roster(publication_texts, lambda ref: owner._review_checkpoint_key(review_strategy, ref)) as observe:
-                contexts = owner.publication_review_contexts(accessions=observe(accessions))
+            with review_snapshot.roster(candidates, lambda ref: owner._review_checkpoint_key(review_strategy, ref)) as observe:
+                contexts = build_contexts(observe(accessions))
         review_options = dict(
-            publication_texts=publication_texts,
+            publication_texts=candidates,
             contexts=contexts,
             theme=theme,
             strategy=review_strategy,
@@ -270,11 +288,20 @@ class AtlasFilterer:
             review_options["checkpoint_store"] = checkpoint_store
         if review_snapshot is not None:
             review_options["review_snapshot"] = review_snapshot
-        publication_texts = self._publication_text_reviewer.review_publication_texts(
-            **review_options
-        )
+        reviewed = self._publication_text_reviewer.review_publication_texts(**review_options)
         if review_snapshot is not None:
-            review_snapshot.finish(accessions, publication_texts)
+            if strict:
+                review_snapshot.defer(set(candidates) - reviewed.keys())
+            review_snapshot.finish(accessions, reviewed)
+        if strict:
+            publication_texts = {
+                ref: reviewed[ref] if ref in reviewed else {
+                    **{k: v for k, v in text.items() if k != "agentic_curator"},
+                    "review_deferred_reason": "complete_linked_study_metadata_required",
+                } for ref, text in publication_texts.items()
+            }
+        else:
+            publication_texts = reviewed
         logger.info("Atlas filter_jsons progress stage=filter-reviewed-publications")
         return self._publication_text_reviewer.filtered_result(
             accessions=accessions,

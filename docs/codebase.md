@@ -1341,8 +1341,19 @@ merges all sources in order. During metadata conversion it indexes paper-to-stud
 links, checks settled publication text, GEO links and every referenced GDS
 summary, and loads metadata only for affected papers. The configured reviewer
 uses the same per-paper lock, input hash, criteria and provider as final review.
-The final pass evaluates changed inputs and owns pruning. Stop-before-review and
-stop-after-metadata bypass the early reviewer. A clean handoff lets an active
+The final pass evaluates changed inputs and owns pruning.
+For a trace with `review_metadata_policy=all_linked_complete`, discovery saves
+the paper's study links before GEO resolution and family merging. Early,
+independent and final reviewers require a successful, complete conversion
+with at least one collected package for every linked in-scope study. An
+unresolved link, unsupported source, missing conversion, partial result, empty
+result or error defers the paper. A verified species exclusion removes that
+study from the requirement. A paper needs at least one remaining study.
+The reviewer verifies the projected attempt IDs again under the per-paper lock.
+An eligible sibling paper can proceed. Final filtering retains deferred text
+and associations and records `review_deferred_reason`. Run
+`pytest tests/test_complete_review.py` to exercise these boundaries.
+Stop-before-review and stop-after-metadata bypass the early reviewer. A clean handoff lets an active
 review finish. Interruptions leave committed study and paper outcomes reusable.
 
 `CheckpointStore.item_states` reads bounded scheduling fields in input order.

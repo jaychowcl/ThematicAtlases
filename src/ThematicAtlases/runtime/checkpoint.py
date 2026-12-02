@@ -140,6 +140,10 @@ class CheckpointStore:
                     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                     PRIMARY KEY (stage, item_key)
                 );
+                CREATE TABLE IF NOT EXISTS review_study_links (
+                    publication_ref TEXT NOT NULL, study_key TEXT NOT NULL,
+                    PRIMARY KEY (publication_ref, study_key)
+                ) WITHOUT ROWID;
                 CREATE TABLE IF NOT EXISTS checkpoint_legacy_projection (
                     item_key TEXT PRIMARY KEY, generation INTEGER NOT NULL,
                     attempt TEXT, version INTEGER, summary TEXT, projection TEXT
@@ -671,6 +675,26 @@ class CheckpointStore:
             )
             return [self._item(row, connection, summary=summary) for row in rows]
 
+    def replace_review_study_links(self, links):
+        with self._connection() as db:
+            db.execute("DELETE FROM review_study_links")
+            db.executemany("INSERT INTO review_study_links VALUES (?,?)",
+                           ((ref, key) for ref, keys in links.items() for key in keys))
+
+    def review_study_links(self, refs):
+        refs = list(dict.fromkeys(refs))
+        links = {}
+        with self._connection() as db:
+            db.execute("BEGIN")
+            for start in range(0, len(refs), 256):
+                group = refs[start:start + 256]
+                marks = ",".join("?" for _ in group)
+                for ref, key in db.execute(
+                    f"SELECT publication_ref, study_key FROM review_study_links WHERE publication_ref IN ({marks})", group
+                ):
+                    links.setdefault(ref, set()).add(key)
+        return links
+
     def item_states(self, stage, keys):
         """Read bounded scheduling fields in caller order, omitting absent keys."""
         ordered = list(dict.fromkeys(keys))
@@ -679,6 +703,8 @@ class CheckpointStore:
                                 "json_extract(payload,'$.extraction_complete') AS extraction_complete",
             "pubmed_gds_links": "json_extract(payload,'$.target_uids') AS target_uids",
             "geo_resolution": "json_extract(payload,'$.gse_accession') AS gse_accession",
+            "species_screen": ", ".join(f"json_extract(payload,'$.{k}') AS {k}" for k in
+                                        ("policy", "required_sample_taxon", "source_sha256", "disposition")),
         }.get(stage)
         columns = "item_key,status,error_type,ordinal" + ("," + fields if fields else "")
         found = {}

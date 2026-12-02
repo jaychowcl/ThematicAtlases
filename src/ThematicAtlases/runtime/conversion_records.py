@@ -175,6 +175,10 @@ def materialize_record(record, *, receipts=None):
             receipt = blocks.ConversionReceipt(receipts[key], {"key": source.key, "storage_attempt": source.attempt}, source.index)
         else:
             receipt = receipts[key] = source.receipt()
+        equivalent = getattr(record.get("metadata_conversion"), "equivalent_studies", None)
+        if equivalent:
+            receipt = blocks.ConversionReceipt(receipt, {"key": source.key, "storage_attempt": source.attempt}, source.index)
+            receipt.equivalent_studies = equivalent
         result["metadata_conversion"] = receipt
     if alternatives:
         result["metadata_alternatives"] = [materialize_record(value, receipts=receipts) for value in alternatives]

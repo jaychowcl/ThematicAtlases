@@ -88,13 +88,25 @@ def merge_metadata_evidence(first, later):
         merged.pop(key, None)
     merged.update(_evidence(winner))
     alternatives = []
+    equivalent_studies = {}
     for record in (first, later):
         for candidate in [*(record.get('metadata_alternatives') or []),
                           {'datalink_id': record.get('datalink_id'), **_evidence(record)}]:
-            if candidate.get("accession_metadata") and not _same_package(candidate, winner):
+            if not candidate.get("accession_metadata"):
+                continue
+            if _same_package(candidate, winner):
+                from ThematicAtlases.runtime.review_metadata import projected_attempt
+                source = projected_attempt(candidate)
+                if source:
+                    equivalent_studies[source[0]] = source[1]
+                    equivalent_studies.update(getattr(candidate.get("metadata_conversion"), "equivalent_studies", {}))
+            else:
                 if not any(candidate == existing or _order_alternatives(candidate, existing) == 0
                            for existing in alternatives):
                     alternatives.append(deepcopy(candidate))
+    receipt = merged.get("metadata_conversion")
+    if equivalent_studies and hasattr(receipt, "key"):
+        receipt.equivalent_studies = equivalent_studies
     if alternatives:
         merged['metadata_alternatives'] = sorted(alternatives, key=cmp_to_key(_order_alternatives))
         merged['metadata_conflicts'] = True

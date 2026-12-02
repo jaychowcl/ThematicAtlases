@@ -193,12 +193,13 @@ class TracePublicationReviewResumer:
         def cancellation_requested() -> bool:
             return bool(cancelled is not None and cancelled())
 
+        from ThematicAtlases.runtime import review_metadata
         from ThematicAtlases.workflows.collection_overlap import review_phase
 
         def main_allows_snapshot_work() -> bool:
             return (
                 not require_main_datalinks_phase
-                or review_phase(store.get_meta("pipeline_position", {}))
+                or review_phase(store.get_meta("pipeline_position", {}), strict=review_metadata.required(store))
             )
 
         def continue_snapshot_work() -> bool:
@@ -310,6 +311,10 @@ class TracePublicationReviewResumer:
                     metadata_repositories=manifest.get("metadata_repositories"),
                     checkpoint_store=store,
                 )
+        strict = review_metadata.required(store)
+        if strict:
+            refs = {filterer.publication_text_ref(p) for row in accessions for p in row.get("publications", ())}
+            accessions = list(review_metadata.select_publications(accessions, review_metadata.eligible_proofs(store, refs)))
         if require_resolved_metadata:
             accessions = self._resolved_metadata_publications(
                 accessions=accessions,
@@ -389,7 +394,7 @@ class TracePublicationReviewResumer:
             filterer=filterer, total=len(publication_texts), metadata_summary=metadata_summary,
             main_phase_name=main_phase_name)
         contexts = self._publication_text_reviewer.publication_review_contexts(
-            accessions=accessions_with_refs
+            accessions=accessions_with_refs, **({"complete_metadata": True} if strict else {})
         )
         resolved_reviewer = reviewer
         if publication_texts and resolved_reviewer is None:
@@ -601,6 +606,10 @@ class TracePublicationReviewResumer:
                     publication_ref,
                     type(error).__name__,
                 )
+                write_progress(reviewed_texts)
+                continue
+            if publication_ref not in reviewed:
+                counts.review_deferred_count += 1
                 write_progress(reviewed_texts)
                 continue
             checkpoint_after = store.get("thematic_review", checkpoint_key)

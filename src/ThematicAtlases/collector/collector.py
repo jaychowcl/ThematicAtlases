@@ -110,6 +110,9 @@ class AtlasCollector:
             )
         if checkpoint_store is not None:
             accession_options["checkpoint_store"] = checkpoint_store
+        from ThematicAtlases.runtime import review_metadata
+        if review_metadata.required(checkpoint_store):
+            checkpoint_store.replace_review_study_links({})
         accessions = self._epmc_wrapper().collect_accessions(**accession_options)
         logger.info(
             "Atlas collect_jsons progress stage=collect-accessions-complete raw_accessions=%s",
@@ -120,6 +123,7 @@ class AtlasCollector:
             accessions,
             metadata_repositories=selected_repositories,
         )
+        review_metadata.record_links(checkpoint_store, result, self, selected_repositories)
         if collect_metadata:
             from ThematicAtlases.workflows.collection_overlap import current
             overlap = current(checkpoint_store)

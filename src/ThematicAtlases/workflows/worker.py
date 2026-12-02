@@ -681,7 +681,8 @@ class TraceStageWorker:
         from .collection_overlap import review_phase
         position = store.get_meta("pipeline_position", {})
         if getattr(self, "_stage", None) == "review":
-            return review_phase(position)
+            from ThematicAtlases.runtime.review_metadata import required
+            return review_phase(position, strict=required(store))
         return position.get("phase") == "datalinks"
 
     def _cancelled(self) -> bool:
