@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager, ExitStack
+from ThematicAtlases.runtime.runner import RunnerBusy as StageWorkerBusy, stage_runner
 from ThematicAtlases.runtime.checkpoint import ConversionCheckpointError
 from ThematicAtlases.runtime.metadata_recovery import metadata_work_state, metadata_retry_scope, current_retry_scope, METADATA_ACTIONABLE
 import fcntl
@@ -22,10 +23,6 @@ TERMINAL_CHECKPOINT_STATUSES = frozenset(
 REVIEWABLE_METADATA_STATUSES = frozenset(
     {"available", "partial", "unavailable", "unsupported"}
 )
-
-
-class StageWorkerBusy(RuntimeError):
-    """Report that a non-blocking worker ownership lock is unavailable."""
 
 
 class TraceStageWorker:
@@ -51,6 +48,7 @@ class TraceStageWorker:
         self._publication_text_reviewer_factory = publication_text_reviewer_factory
         self._cancellation_check = None
 
+    @stage_runner("worker")
     def resume(
         self,
         trace_dir: str | Path,

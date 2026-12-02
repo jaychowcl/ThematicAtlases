@@ -19,6 +19,7 @@ from ThematicAtlases.domain import RunStatus
 from ThematicAtlases.runtime_contracts import safe_error_json
 from ThematicAtlases.summary import build_atlas_summary
 from ThematicAtlases.trace import DevTraceWriter
+from ThematicAtlases.runtime.runner import active_directory
 from ThematicAtlases.unsupported_accessions import build_unsupported_accessions_report, partition_unsupported_accessions
 from ThematicAtlases.wrappers.pubmed_gds import PUBMED_GDS_DISCOVERY_CONTRACT_VERSION
 import logging
@@ -86,7 +87,7 @@ class CollectDatasetsWorkflow:
         effective_run_id = run_id or (
             _trace_writer.directory.name
             if _trace_writer is not None
-            else context._dev_run_id()
+            else (active_directory().name if active_directory() else context._dev_run_id())
         )
         collection_resolution: dict[str, list[str]] = {}
         legacy = context._collect_datasets_legacy(

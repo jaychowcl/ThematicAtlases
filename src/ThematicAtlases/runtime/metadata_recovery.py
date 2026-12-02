@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 import hashlib
 import json
 import math
@@ -48,11 +49,20 @@ def has_provider_retry(item):
 
 
 def retry_at(item):
-    if item and "retry_at" in item:
-        return item["retry_at"]
-    payload = (item or {}).get('payload') or {}
-    values = [payload.get('next_retry_at'), *[i.get('retry_at') for i in retryable_provider_issues(item)]]
-    return max((v for v in values if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)), default=0)
+    item = item or {}
+    payload = item.get("payload") or {}
+    values = [item.get("retry_at"), payload.get("next_retry_at"),
+              *[issue.get("retry_at") for issue in retryable_provider_issues(item)]]
+    later = max((v for v in values if isinstance(v, (int, float)) and not isinstance(v, bool)
+                 and math.isfinite(v)), default=0)
+    if (item.get("error_type") == "ParseError" and item.get("status") == "retryable_error"
+            and item.get("key", "").startswith("geo:") and item.get("last_attempt_at")):
+        when = datetime.fromisoformat(item["last_attempt_at"])
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        hours = min(24, 2 ** min(5, max(0, (item.get("attempt_count") or 1) - 1)))
+        later = max(later, when.timestamp() + hours * 3600)
+    return later
 
 
 def _version(item):
@@ -83,12 +93,14 @@ def current_retry_scope(store):
     return scope if store is not None and scope is not None and scope.store_path == str(store.path) else None
 
 
-def resume_metadata_selection(store, imported):
+def resume_metadata_selection(store, imported, *, items=None):
     """Partition current attempts between fresh imports and ordinary provider recovery."""
     reused_imports, provider_retries = {}, []
     from .conversion_scope import excluded_keys
     excluded = excluded_keys(store)
-    for item in store.items("metadata_conversion", summary=True):
+    if items is None:
+        items = store.items("metadata_conversion", summary=True)
+    for item in items:
         key, attempt = item["key"], item.get("storage_attempt")
         if key in excluded:
             continue
@@ -101,11 +113,13 @@ def resume_metadata_selection(store, imported):
 
 
 @contextmanager
-def metadata_retry_scope(store, *, completed_imports=None):
+def metadata_retry_scope(store, *, completed_imports=None, items=None):
     from .conversion_scope import excluded_keys
     excluded = excluded_keys(store)
+    if items is None:
+        items = store.items("metadata_conversion", summary=True)
     scope = RetryScope(str(store.path), {item['key']: _version(item)
-        for item in store.items('metadata_conversion', summary=True) if item['key'] not in excluded and has_provider_retry(item)},
+        for item in items if item['key'] not in excluded and has_provider_retry(item)},
         completed_imports=completed_imports or {})
     token = _active.set(scope)
     try:

@@ -50,6 +50,7 @@ def test_legacy_cache_precedes_receipt_decode_and_detects_replacement(tmp_path, 
         guard.setattr(conversion_records, 'inline_payload', no_decode)
         again = second.get('metadata_conversion','geo:GSE1',summary=True)
         assert again == first
+        assert second.items('metadata_conversion', summary=True) == [first]
         assert conversion_records.projected_payload(second,again) == reference
     save('replacement')
     assert second.get('metadata_conversion','geo:GSE1',summary=True)['legacy_version'] == 'replacement'

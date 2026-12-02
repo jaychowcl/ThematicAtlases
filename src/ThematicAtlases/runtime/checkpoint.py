@@ -664,6 +664,26 @@ class CheckpointStore:
                        (self._json(value), key, attempt, generation, self.LEGACY_PROJECTION_VERSION))
 
     def items(self, stage: str, *, summary=False) -> list[dict]:
+        if stage == "metadata_conversion" and summary:
+            # Triggers invalidate cached summaries atomically with a replacement.
+            # Keep keys, cached summaries and misses in a single read snapshot.
+            with self._connection() as db:
+                db.execute("BEGIN")
+                rows = db.execute("""
+                    SELECT i.item_key, p.summary FROM checkpoint_items AS i
+                    LEFT JOIN checkpoint_legacy_projection AS p
+                      ON p.item_key=i.item_key AND p.version=?
+                    WHERE i.stage=? ORDER BY i.ordinal, i.item_key
+                """, (self.LEGACY_PROJECTION_VERSION, stage))
+                summaries = []
+                for key, cached in rows:
+                    if cached:
+                        summaries.append(json.loads(cached))
+                    else:
+                        row = db.execute("SELECT * FROM checkpoint_items WHERE stage=? AND item_key=?",
+                                         (stage, key)).fetchone()
+                        summaries.append(self._item(row, db, summary=True))
+                return summaries
         with self._lock, self._connection() as connection:
             rows = connection.execute(
                 """
@@ -781,9 +801,17 @@ class CheckpointStore:
 
     def has_actionable(self, stage: str | None = None) -> bool:
         """Return whether resume can automatically attempt pending or transient work."""
-        return self._has_statuses({"pending", "retryable_error"}, stage) or (
-            stage in {None, 'metadata_conversion'} and any(has_provider_retry(i) and retry_at(i) <= time.time()
-            for i in self.items('metadata_conversion', summary=True)))
+        with self._connection() as db:
+            due = db.execute("""
+                SELECT 1 FROM checkpoint_items WHERE (? IS NULL OR stage=?)
+                  AND (status='pending' OR (status='retryable_error' AND
+                       (stage!='publication_text' OR coalesce(json_extract(payload,'$.next_retry_at'),0)<=?)))
+                LIMIT 1
+            """, (stage, stage, time.time())).fetchone()
+        return due is not None or (
+            stage in {None, "metadata_conversion"} and any(has_provider_retry(i) and retry_at(i) <= time.time()
+            for i in self.items("metadata_conversion", summary=True)))
+
 
     def has_incomplete(self, stage: str | None = None) -> bool:
         """Return whether any automatic or explicitly retried work remains."""

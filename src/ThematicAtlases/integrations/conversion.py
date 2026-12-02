@@ -11,6 +11,7 @@ from pathlib import Path
 from uuid import uuid4
 from ThematicAtlases.runtime.metadata_recovery import current_retry_scope, has_packages, metadata_work_state, METADATA_ACTIONABLE
 from ThematicAtlases.runtime import conversion_scope
+from ThematicAtlases.runtime.runner import runner_mode
 
 from meta_standards_converter.converters import Converter, PreparationPolicy, RuntimeOptions
 from meta_standards_converter.runtime_contracts import ResourceProfile, get_resource_profile
@@ -61,7 +62,7 @@ class MetadataConversionAdapter:
                 ordinal = record.pop("_atlas_prefetch_ordinal")
             return self._collect_study(ordinal, record, converter, store, cached_only, project, taxon)
 
-        if (os.getenv("TA_METADATA_WORKERS") == "2" and os.getenv("SCIENTIFIC_PROVIDER_SHARED_LIMITS") == "atlas"
+        if (runner_mode() != "sequential" and os.getenv("TA_METADATA_WORKERS") == "2" and os.getenv("SCIENTIFIC_PROVIDER_SHARED_LIMITS") == "atlas"
                 and self.worker_factory and project and not cached_only):
             from .study_scheduling import family_samples, ordered_studies
             workers = threading.local()

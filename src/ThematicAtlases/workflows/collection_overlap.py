@@ -8,6 +8,7 @@ import logging
 import os
 from threading import Condition, Event
 
+from ThematicAtlases.runtime.runner import runner_mode
 from ThematicAtlases.runtime import review_metadata
 from ThematicAtlases.runtime.conversion_records import reference_scope
 from ThematicAtlases.runtime.conversion_scope import excluded_keys
@@ -130,6 +131,54 @@ class PublicationFrontier:
         ]} for i in indices]
 
 
+def _study_key(collector, row, repositories):
+    repo = collector.metadata_repository(row, repositories)
+    accession = str(row["datalink_id"]).upper()
+    if repo is None or (repo == "geo" and not accession.startswith("GSE")):
+        return None
+    return f"{repo}:{accession}"
+
+
+def collect_known_studies(store, factory, repositories, publications=None, finished=lambda: False):
+    """Convert cached, resolved studies in discovery order. Each item rechecks its own lock."""
+    collector = factory.build_collector()
+    from ThematicAtlases.runtime.views import CheckpointViews
+    rows = CheckpointViews(store).discovery(publications=publications, wrapper=factory.epmc_wrapper_factory())
+    known = collector.filter_accessions(rows, repositories)
+    # Resolve previously mapped GEO samples/series through the ordinary cached
+    # path. The later live discovery pass retains ownership of new links.
+    groups = defaultdict(list)
+    for row in known:
+        groups[collector.metadata_repository(row, repositories)].append(row)
+    ordered = []
+    for repo, group in groups.items():
+        if repo == "geo":
+            from ThematicAtlases.integrations.geo import GEOWrapper
+            group = GEOWrapper()._resolve_records(group, store, cached_only=True)
+        for ordinal, row in enumerate(group):
+            ordered.append((ordinal, row))
+    keys = [_study_key(collector, row, repositories) for _, row in ordered]
+    existing = store.item_states("metadata_conversion", keys)
+    excluded = excluded_keys(store)
+    from ThematicAtlases.runtime.metadata_recovery import current_retry_scope
+    scope = current_retry_scope(store)
+    recover = scope.selected if scope else {}
+    seen = set()
+    logger.info("Known-study conversion pass candidates=%d", len(set(keys) - {None} - set(existing) - excluded))
+    for key, (ordinal, row) in zip(keys, ordered):
+        if finished():
+            break
+        status = existing.get(key, {}).get("status")
+        if not key or key in seen or key in excluded or (status not in {None, "pending", "retryable_error"} and key not in recover):
+            continue
+        seen.add(key)
+        repo = collector.metadata_repository(row, repositories)
+        collector.collect_accession_metadata(
+            jsons=[{**row, "_atlas_prefetch_ordinal": ordinal}],
+            metadata_repositories=[repo], checkpoint_store=store,
+        )
+
+
 class CollectionOverlap:
     def __init__(self, store, factory, repositories, options):
         self.store = store
@@ -147,47 +196,8 @@ class CollectionOverlap:
     def start_known(self, publications):
         if self.task is not None:
             return
-        from ThematicAtlases.runtime.views import CheckpointViews
-        def run():
-            collector = self.factory.build_collector()
-            rows = CheckpointViews(self.store).discovery(publications=publications, wrapper=self.factory.epmc_wrapper_factory())
-            known = collector.filter_accessions(rows, self.repositories)
-            # Resolve previously mapped GEO samples/series through the ordinary cached
-            # path. The later live discovery pass retains ownership of new links.
-            groups = defaultdict(list)
-            for row in known:
-                groups[collector.metadata_repository(row, self.repositories)].append(row)
-            ordered = []
-            for repo, group in groups.items():
-                if repo == "geo":
-                    from ThematicAtlases.integrations.geo import GEOWrapper
-                    group = GEOWrapper()._resolve_records(group, self.store, cached_only=True)
-                for ordinal, row in enumerate(group):
-                    ordered.append((ordinal, row))
-            keys = [self._key(collector, row) for _, row in ordered]
-            existing = self.store.item_states("metadata_conversion", keys)
-            excluded = excluded_keys(self.store)
-            seen = set()
-            for key, (ordinal, row) in zip(keys, ordered):
-                if self.discovery_done.is_set():
-                    break
-                status = existing.get(key, {}).get("status")
-                if not key or key in seen or key in excluded or status not in {None, "pending", "retryable_error"}:
-                    continue
-                seen.add(key)
-                repo = collector.metadata_repository(row, self.repositories)
-                collector.collect_accession_metadata(
-                    jsons=[{**row, "_atlas_prefetch_ordinal": ordinal}],
-                    metadata_repositories=[repo], checkpoint_store=self.store,
-                )
-        self.task = self.pool.submit(copy_context().run, run)
-
-    def _key(self, collector, row):
-        repo = collector.metadata_repository(row, self.repositories)
-        accession = str(row["datalink_id"]).upper()
-        if repo is None or (repo == "geo" and not accession.startswith("GSE")):
-            return None
-        return f"{repo}:{accession}"
+        self.task = self.pool.submit(copy_context().run, collect_known_studies, self.store,
+                                     self.factory, self.repositories, publications, self.discovery_done.is_set)
 
     def finish_discovery(self):
         self.discovery_done.set()
@@ -272,7 +282,9 @@ class CollectionOverlap:
 
 @contextmanager
 def managed_collection(store, factory, repositories, *, enabled, review_options):
-    if not enabled or store is None or factory is None or os.getenv("TA_COLLECTION_OVERLAP") != "1":
+    mode = runner_mode()
+    overlap = mode == "overlap" or (mode is None and os.getenv("TA_COLLECTION_OVERLAP") == "1")
+    if not enabled or store is None or factory is None or not overlap:
         yield
         return
     session = CollectionOverlap(store, factory, repositories, review_options)

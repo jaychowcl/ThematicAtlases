@@ -4,6 +4,7 @@ import json
 import logging
 from pathlib import Path
 
+from ThematicAtlases.runtime.runner import stage_runner
 from ThematicAtlases.checkpoint import CheckpointStore
 from ThematicAtlases.trace import DevTraceWriter
 from ThematicAtlases.wrappers.epmc import EuropePMCWrapper
@@ -30,6 +31,7 @@ class TraceMetadataResumer:
         self._collector_factory = resolved_factory
         self._epmc_wrapper_factory = epmc_wrapper_factory or EuropePMCWrapper
 
+    @stage_runner("metadata")
     def resume(
         self,
         trace_dir: str | Path,

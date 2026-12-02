@@ -40,7 +40,8 @@ class ResumeAtlasWorkflow:
             store.prepare_block_format()
             manifest = validate_trace(directory)
         imported = trace.run_store.metadata_imports_since_resume(directory.name)
-        reused_imports, provider_retries = resume_metadata_selection(store, imported)
+        summaries = store.items("metadata_conversion", summary=True)
+        reused_imports, provider_retries = resume_metadata_selection(store, imported, items=summaries)
         if not any((retry_stages, retry_items, retry_degraded_stages, review_decisions, provider_retries, reused_imports)):
             paused = context._already_completed_pause(trace, stop_after)
             if paused is not None:
@@ -67,7 +68,18 @@ class ResumeAtlasWorkflow:
         # Discovery reconstruction and cached metadata/text/review operations are
         # shared with create, so ordering, filtering and pruning cannot diverge.
         try:
-            with metadata_retry_scope(store, completed_imports=reused_imports):
+            with metadata_retry_scope(store, completed_imports=reused_imports, items=summaries):
+                del summaries
+                from ThematicAtlases.runtime.runner import runner_mode
+                from ThematicAtlases.workflows.collection_overlap import collect_known_studies
+                from ThematicAtlases.runtime.conversion_records import reference_scope
+                position = store.get_meta("pipeline_position") or {}
+                if (runner_mode() == "sequential" and position.get("discovery_complete")
+                        and position.get("stage") == "metadata" and manifest.get("collect_metadata", True)
+                        and stop_after in {None, "metadata", "review", "harmonization"}):
+                    store.set_meta("pipeline_position", {"stage": "metadata", "state": "running", "early_review": False})
+                    with reference_scope(store):
+                        collect_known_studies(store, context._runtime_factory, manifest.get("metadata_repositories"))
                 datasets = context._collect_for_internal(options)
         except AtlasStagePause as pause:
             return context._pause_at_stage(trace=trace, stage=pause.stage, result=pause.result)

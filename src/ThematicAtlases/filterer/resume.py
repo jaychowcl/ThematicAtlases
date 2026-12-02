@@ -1,4 +1,5 @@
 from __future__ import annotations
+from ThematicAtlases.runtime.runner import stage_runner
 from ThematicAtlases.runtime.views import CheckpointViews
 from ThematicAtlases.runtime.conversion_records import materialized_records, reference_scope
 
@@ -135,6 +136,7 @@ class TracePublicationReviewResumer:
             raise RuntimeError("default publication-review resume wiring is not configured")
         self._epmc_wrapper_factory = epmc_wrapper_factory or EuropePMCWrapper
 
+    @stage_runner("review")
     def resume(
         self,
         trace_dir: str | Path,

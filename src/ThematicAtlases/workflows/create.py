@@ -11,6 +11,7 @@ if TYPE_CHECKING:
 from dataclasses import asdict
 from ThematicAtlases.pipeline import AtlasStagePause, validate_stop_after
 from ThematicAtlases.trace import DevTraceWriter
+from ThematicAtlases.runtime.runner import active_directory
 from ThematicAtlases.unsupported_accessions import build_unsupported_accessions_report
 from ThematicAtlases.wrappers.pubmed_gds import PUBMED_GDS_DISCOVERY_CONTRACT_VERSION
 import logging
@@ -87,7 +88,7 @@ class CreateAtlasWorkflow:
         if context._cache_ontologies:
             context._preflight_credentials()
         context._prepare_ontology_cache()
-        run_id = context._dev_run_id()
+        run_id = active_directory().name if active_directory() else context._dev_run_id()
         trace = None
         if dev_trace:
             trace = DevTraceWriter(

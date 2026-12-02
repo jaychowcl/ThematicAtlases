@@ -1334,6 +1334,16 @@ and [`archive_existing_runs`](../src/ThematicAtlases/run_archive.py).
 <a id="workflow-independent-review"></a>
 ### Workflow 6: Independent publication review
 
+Set `TA_RUNNER_MODE=sequential` for one active scientific runner per trace.
+It selects one conversion worker and holds exclusive ownership through collection,
+review and harmonization. Standalone snapshot workers report the active owner.
+A resume interrupted in metadata converts the already resolved studies in discovery
+order first, using cached links. It then collects due publication links and converts
+additional studies before final review. Earlier explicit stage stops take precedence.
+`TA_RUNNER_MODE=overlap` enables managed overlap. Leaving the setting unset uses
+the existing worker settings. A sealed continuation supplies its operating mode
+to processes inspecting the same trace. Provider allowances apply in both modes.
+
 A metadata-first collection with a checkpoint and `TA_COLLECTION_OVERLAP=1`
 supervises one background task. During publication text retries it passes
 known studies to the ordinary accession-locked conversion path. Discovery then
