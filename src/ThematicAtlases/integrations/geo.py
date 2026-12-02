@@ -113,14 +113,21 @@ class GEOWrapper:
                     records.append(self._gse_record(record, gse))
         return self._deduplicate_gse_jsons(records)
 
+    @staticmethod
+    def _partition_records(records):
+        ready, pending = [], []
+        for record in records:
+            target = ready if str(record.get("datalink_id", "")).startswith("GSE") else pending
+            target.append(record)
+        return ready, pending
+
     def collect_accession_metadata(self, jsons, checkpoint_store=None, retry_tags=None):
         if retry_tags is not None:
             raise ValueError("identifier retry tags are retired; retry metadata_conversion for the study")
         logger.info("GEO metadata progress stage=resolve-accessions input_records=%s", len(jsons))
         records = self._resolve_records(jsons, checkpoint_store)
         logger.info("GEO metadata stats resolved_records=%s dropped_records=%s", len(records), len(jsons)-len(records))
-        ready = [r for r in records if str(r.get("datalink_id", "")).startswith("GSE")]
-        pending = [r for r in records if r not in ready]
+        ready, pending = self._partition_records(records)
         logger.info("GEO metadata progress stage=collect-gse-metadata gse_records=%s", len(ready))
         try:
             result = self._deduplicate_gse_jsons(self._conversion.collect(ready, checkpoint_store)) + pending
@@ -131,8 +138,7 @@ class GEOWrapper:
 
     def available_accession_metadata(self, jsons, checkpoint_store):
         records = self._resolve_records(jsons, checkpoint_store, cached_only=True)
-        ready = [r for r in records if str(r.get("datalink_id", "")).startswith("GSE")]
-        pending = [r for r in records if r not in ready]
+        ready, pending = self._partition_records(records)
         return self._deduplicate_gse_jsons(self._conversion.collect(ready, checkpoint_store, cached_only=True)) + pending
 
     def get_gse(self, accession: str) -> str | None:

@@ -659,17 +659,12 @@ class EuropePMCWrapper:
         eligibility = self.prepare_pmc_access(publications, checkpoint_store) if len(publications) > 1 else {}
         locked_publications = self._publication_text_items(
             publications,
-            checkpoint_store=checkpoint_store,
+            checkpoint_store=checkpoint_store, extract_accessions=extract_accessions,
         )
-        for index, publication in enumerate(locked_publications, start=1):
+        for index, (publication, checkpoint) in enumerate(locked_publications, start=1):
             source = str(publication.get("source", ""))
             epmc_id = str(publication.get("epmc_id", ""))
             checkpoint_key = f"{source}:{epmc_id}"
-            checkpoint = (
-                checkpoint_store.get("publication_text", checkpoint_key)
-                if checkpoint_store is not None
-                else None
-            )
             checkpoint_payload = (checkpoint or {}).get("payload") or {}
             reusable = checkpoint and checkpoint["status"] in {"available", "no_data", "terminal_error"}
             if checkpoint_payload.get("contract_version") == PUBLICATION_TEXT_CONTRACT_VERSION and (
@@ -834,27 +829,30 @@ class EuropePMCWrapper:
         return enriched_publications
 
     @staticmethod
-    def _publication_text_items(publications, *, checkpoint_store):
-        """Yield each publication while holding its cross-process item lock."""
-
-        for publication in publications:
-            if checkpoint_store is None:
-                yield publication
-                continue
-            source = str(publication.get("source", ""))
-            epmc_id = str(publication.get("epmc_id", ""))
-            try:
-                with checkpoint_store.item_lock(
-                    "publication_text",
-                    f"{source}:{epmc_id}",
-                ):
-                    yield publication
-            except CheckpointItemLockTimeout:
-                logger.info(
-                    "Europe PMC publication text deferred for busy item source=%r epmc_id=%r",
-                    source,
-                    epmc_id,
-                )
+    def _publication_text_items(publications, *, checkpoint_store, extract_accessions):
+        """Yield settled snapshots in order. Recheck every actionable item under its lock."""
+        for start in range(0, len(publications), 16):
+            group = publications[start:start + 16]
+            keys = [f"{p.get('source', '')}:{p.get('epmc_id', '')}" for p in group]
+            batch = (checkpoint_store.publication_text_batch(keys)
+                     if hasattr(checkpoint_store, "publication_text_batch") else {})
+            for key, publication in zip(keys, group):
+                saved = batch.pop(key, None)
+                payload = (saved or {}).get("payload") or {}
+                if (saved and saved["status"] in {"available", "no_data", "terminal_error"}
+                        and payload.get("contract_version") == PUBLICATION_TEXT_CONTRACT_VERSION
+                        and (not extract_accessions or payload.get("extraction_enabled"))
+                        and not legacy_xml_failure(saved)):
+                    yield publication, saved
+                    continue
+                if checkpoint_store is None:
+                    yield publication, None
+                    continue
+                try:
+                    with checkpoint_store.item_lock("publication_text", key):
+                        yield publication, checkpoint_store.get("publication_text", key)
+                except CheckpointItemLockTimeout:
+                    logger.info("Europe PMC publication text deferred for busy item key=%r", key)
 
     def collect_datalinks(
         self,

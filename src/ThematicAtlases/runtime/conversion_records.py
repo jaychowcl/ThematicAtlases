@@ -113,6 +113,12 @@ def projected_payload(store, saved):
     """Read identity and routing evidence without expanding the diagnostic streams."""
     base = ConversionSource(store.path.resolve(), saved["key"], saved.get("storage_attempt"),
                             saved.get("legacy_version"), False, None, ())
+    generation = None
+    if not base.attempt and hasattr(store, 'legacy_projection'):
+        generation, cached = store.legacy_projection(base.key, base.legacy_version)
+        if cached is not None:
+            return (replace(base, canonical=cached['canonical'], receipt_keys=tuple(cached['keys'])),
+                    cached['payload'], cached['headers'])
     with base.connect() as db:
         if base.attempt:
             layout = blocks.read_json(db, base.attempt, "layout")
@@ -147,6 +153,9 @@ def projected_payload(store, saved):
         keys = tuple(k for k in body if k != "packages")
         outcome = body.get("outcome") or {}
         projected = {"outcome": {k: outcome[k] for k in ("completeness", "validation") if k in outcome}}
+    if generation is not None:
+        store.save_legacy_projection(base.key, base.legacy_version, generation, dict(
+            canonical=canonical, keys=keys, payload=projected, headers=headers))
     return replace(base, canonical=canonical, receipt_keys=keys), projected, headers
 
 

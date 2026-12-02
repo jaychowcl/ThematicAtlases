@@ -480,3 +480,29 @@ def test_bioc_gate_holds_one_transfer_and_propagates_final_retry_after(tmp_path)
     with pytest.raises(HostRequestCooldownDeferred):
         fetch()
     assert len(started_at) == 1
+
+
+@pytest.mark.parametrize("url,expected", [
+    ("https://www.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi", "eutils.ncbi.nlm.nih.gov"),
+    ("https://www.ebi.ac.uk/ena/portal/api/filereport", "www.ebi.ac.uk/ena"),
+    ("https://www.ebi.ac.uk/biostudies/api/v1/studies", "www.ebi.ac.uk/biostudies"),
+])
+def test_final_retry_after_blocks_converter_service_lane(tmp_path, url, expected):
+    from meta_standards_converter.helpers.request_helper import HostRequestGate, HostRequestCooldownDeferred
+    gate = HostRequestGate(tmp_path / "gate")
+    policy = RequestPolicy(host_gate=gate, max_retries=0,
+                           request_get=lambda **kwargs: Response(429, {"Retry-After": "120"}))
+    policy.get(url, raise_for_status=False)
+    with pytest.raises(HostRequestCooldownDeferred):
+        gate.wait(expected, min_interval_seconds=0, max_wait_seconds=0)
+
+
+def test_converter_final_429_protects_discovery_even_when_not_retrying_429(tmp_path):
+    gate = HostRequestGate(tmp_path/'gate')
+    url = 'https://www.ebi.ac.uk/ena/portal/api/filereport'
+    requester = RateLimitedRequester('ena', settings=RequestSettings(max_retries=0,retry_statuses=()),
+                                     get=lambda *a,**k: Response(429,{'Retry-After':'120'}), host_gate=gate)
+    assert requester.get(url,allow_redirects=False).status_code == 429
+    atlas = RequestPolicy(host_gate=gate,max_inline_wait=2,request_get=lambda **kwargs: pytest.fail('cooldown bypass'))
+    with pytest.raises(HostRequestCooldownDeferred):
+        atlas.get(url)

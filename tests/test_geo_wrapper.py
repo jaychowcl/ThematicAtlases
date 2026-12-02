@@ -947,3 +947,17 @@ def test_geo_replacement_carries_whole_conversion_and_conflicting_alternatives()
     assert forward['accession_metadata'] == backward['accession_metadata']
     assert forward['metadata_conflicts']
     assert 'parent' not in result.get('verified_accession_aliases', [])
+
+
+@pytest.mark.parametrize("cached", [True, False])
+def test_geo_partition_preserves_mixed_inputs_without_equality_scans(monkeypatch, cached):
+    wrapper = GEOWrapper()
+    class Row(dict):
+        def __eq__(self, other):
+            raise AssertionError("partition should inspect each accession only once")
+    records = [Row(datalink_id=k) for k in ("GSM8","GSE2","GDS9","GSE1")]
+    monkeypatch.setattr(wrapper, "_resolve_records", lambda *args, **kwargs: records)
+    monkeypatch.setattr(wrapper, "_deduplicate_gse_jsons", lambda rows: rows)
+    monkeypatch.setattr(wrapper._conversion, "collect", lambda rows, *a, **k: rows)
+    fn = wrapper.available_accession_metadata if cached else wrapper.collect_accession_metadata
+    assert [r["datalink_id"] for r in fn(records, None)] == ["GSE2", "GSE1", "GSM8", "GDS9"]

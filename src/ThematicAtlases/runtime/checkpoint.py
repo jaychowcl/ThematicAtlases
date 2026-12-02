@@ -85,6 +85,9 @@ class CheckpointStore:
         )
         self._initialize()
 
+    # Increment when the projection or compact summary semantics change.
+    LEGACY_PROJECTION_VERSION = 1
+
     @staticmethod
     def _validated_lock_timeout(value: int | float | None):
         if (
@@ -137,6 +140,10 @@ class CheckpointStore:
                     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                     PRIMARY KEY (stage, item_key)
                 );
+                CREATE TABLE IF NOT EXISTS checkpoint_legacy_projection (
+                    item_key TEXT PRIMARY KEY, generation INTEGER NOT NULL,
+                    attempt TEXT, version INTEGER, summary TEXT, projection TEXT
+                );
                 CREATE INDEX IF NOT EXISTS checkpoint_items_stage_order
                     ON checkpoint_items(stage, ordinal, item_key);
                 CREATE INDEX IF NOT EXISTS checkpoint_items_status_stage_order
@@ -160,6 +167,15 @@ class CheckpointStore:
                     ON checkpoint_attempt_history(stage, item_key, history_id);
                 """
             )
+            for operation, key in (("INSERT", "NEW"), ("UPDATE", "OLD"), ("DELETE", "OLD")):
+                connection.execute(f"""
+                    CREATE TRIGGER IF NOT EXISTS reset_legacy_projection_{operation}
+                    AFTER {operation} ON checkpoint_items WHEN {key}.stage='metadata_conversion'
+                    BEGIN
+                        INSERT INTO checkpoint_legacy_projection(item_key,generation) VALUES ({key}.item_key,1)
+                        ON CONFLICT(item_key) DO UPDATE SET generation=generation+1,
+                            attempt=NULL, version=NULL, summary=NULL, projection=NULL;
+                    END""")
             columns = {
                 row["name"]
                 for row in connection.execute("PRAGMA table_info(checkpoint_items)")
@@ -596,6 +612,8 @@ class CheckpointStore:
         )
 
     def get(self, stage: str, key: str, *, summary=False) -> dict | None:
+        if summary and stage == "metadata_conversion":
+            return self._conversion_summary(key)
         with self._lock, self._connection() as connection:
             row = connection.execute(
                 """
@@ -605,6 +623,41 @@ class CheckpointStore:
                 (stage, key),
             ).fetchone()
             return None if row is None else self._item(row, connection, summary=summary)
+
+    def _conversion_summary(self, key):
+        with self._connection() as db:
+            db.execute("BEGIN")
+            cached = db.execute("SELECT generation,version,summary FROM checkpoint_legacy_projection WHERE item_key=?", (key,)).fetchone()
+            if cached and cached["version"] == self.LEGACY_PROJECTION_VERSION and cached["summary"]:
+                return json.loads(cached["summary"])
+            generation = cached["generation"] if cached else 0
+            row = db.execute("SELECT * FROM checkpoint_items WHERE stage='metadata_conversion' AND item_key=?", (key,)).fetchone()
+            if row is None:
+                return None
+            item = self._item(row, db, summary=True)
+        if item.get("legacy_version"):
+            with self._connection() as db:
+                # A concurrent import/retry changes the generation, including replacement under the same key.
+                db.execute("""INSERT INTO checkpoint_legacy_projection(item_key,generation,attempt,version,summary)
+                              VALUES (?,?,?,?,?) ON CONFLICT(item_key) DO UPDATE SET
+                              attempt=excluded.attempt, version=excluded.version, summary=excluded.summary,
+                              projection=CASE WHEN version=excluded.version AND attempt=excluded.attempt THEN projection END
+                              WHERE generation=excluded.generation""",
+                           (key, generation, item["legacy_version"], self.LEGACY_PROJECTION_VERSION, self._json(item)))
+        return item
+
+    def legacy_projection(self, key, attempt):
+        with self._connection() as db:
+            row = db.execute("""SELECT generation,projection FROM checkpoint_legacy_projection
+                                WHERE item_key=? AND attempt=? AND version=?""",
+                             (key, attempt, self.LEGACY_PROJECTION_VERSION)).fetchone()
+        return (row[0], json.loads(row[1]) if row[1] else None) if row else (None, None)
+
+    def save_legacy_projection(self, key, attempt, generation, value):
+        with self._connection() as db:
+            db.execute("""UPDATE checkpoint_legacy_projection SET projection=?
+                          WHERE item_key=? AND attempt=? AND generation=? AND version=?""",
+                       (self._json(value), key, attempt, generation, self.LEGACY_PROJECTION_VERSION))
 
     def items(self, stage: str, *, summary=False) -> list[dict]:
         with self._lock, self._connection() as connection:
@@ -617,6 +670,55 @@ class CheckpointStore:
                 (stage,),
             )
             return [self._item(row, connection, summary=summary) for row in rows]
+
+    def item_states(self, stage, keys):
+        """Read bounded scheduling fields in caller order, omitting absent keys."""
+        ordered = list(dict.fromkeys(keys))
+        fields = {
+            "publication_text": "json_extract(payload,'$.next_retry_at') AS retry_at, "
+                                "json_extract(payload,'$.extraction_complete') AS extraction_complete",
+            "pubmed_gds_links": "json_extract(payload,'$.target_uids') AS target_uids",
+            "geo_resolution": "json_extract(payload,'$.gse_accession') AS gse_accession",
+        }.get(stage)
+        columns = "item_key,status,error_type,ordinal" + ("," + fields if fields else "")
+        found = {}
+        with self._connection() as connection:
+            connection.execute("BEGIN")
+            for start in range(0, len(ordered), 256):
+                chunk = ordered[start:start + 256]
+                marks = ",".join("?" for _ in chunk)
+                for row in connection.execute(
+                    f"SELECT {columns} FROM checkpoint_items WHERE stage=? AND item_key IN ({marks})",
+                    [stage, *chunk],
+                ):
+                    state = dict(row)
+                    if stage == "pubmed_gds_links":
+                        state["target_uids"] = json.loads(state["target_uids"] or "[]")
+                    found[state.pop("item_key")] = state
+        return {key: found[key] for key in ordered if key in found}
+
+    def publication_text_batch(self, keys):
+        """Read one bounded group of text receipts for immutable reuse candidates."""
+        keys = list(dict.fromkeys(keys))
+        if len(keys) > 16:
+            raise ValueError("publication text batches are limited to 16 keys")
+        if not keys:
+            return {}
+        marks = ",".join("?" for _ in keys)
+        with self._connection() as db:
+            rows = db.execute(f"SELECT * FROM checkpoint_items WHERE stage='publication_text' AND item_key IN ({marks})", keys)
+            found = {row["item_key"]: self._item(row, db) for row in rows}
+        return {key: found[key] for key in keys if key in found}
+
+    def discovery_items(self, stage):
+        """Project stored discovery links without loading whole publication texts."""
+        field = {"datalinks": "rows", "publication_text": "records"}[stage]
+        with self._connection() as connection:
+            for row in connection.execute(
+                f"SELECT item_key,status,json_extract(payload,'$.{field}') FROM checkpoint_items "
+                "WHERE stage=? ORDER BY ordinal,item_key", (stage,),
+            ):
+                yield {"key": row[0], "status": row[1], "payload": {field: json.loads(row[2] or "[]")}}
 
     def settled_publication_text_keys(self) -> set[str]:
         """Read the covering status index without loading stored article bodies."""

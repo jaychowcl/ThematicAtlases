@@ -193,10 +193,12 @@ class TracePublicationReviewResumer:
         def cancellation_requested() -> bool:
             return bool(cancelled is not None and cancelled())
 
+        from ThematicAtlases.workflows.collection_overlap import review_phase
+
         def main_allows_snapshot_work() -> bool:
             return (
                 not require_main_datalinks_phase
-                or main_phase_name() == "datalinks"
+                or review_phase(store.get_meta("pipeline_position", {}))
             )
 
         def continue_snapshot_work() -> bool:
@@ -211,7 +213,7 @@ class TracePublicationReviewResumer:
             for row in (item.get("payload") or {}).get("rows", [])
         ]
         phase_name = main_phase_name()
-        if require_main_datalinks_phase and phase_name != "datalinks":
+        if require_main_datalinks_phase and not main_allows_snapshot_work():
             result = {
                 "accessions": [],
                 "publication_texts": {},

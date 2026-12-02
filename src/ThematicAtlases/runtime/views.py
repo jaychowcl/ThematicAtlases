@@ -98,10 +98,11 @@ class CheckpointViews:
         publications = self.publications() if publications is None else publications
         keys = {f"{p.get('source')}:{p.get('epmc_id')}" for p in publications}
         bounded = bool(self.store.get_meta("active_discovery_configuration") or self.store.get_meta("run_fingerprint"))
-        rows = [row for item in self.store.items('datalinks') if item['status']=='available' and (not bounded or item['key'] in keys)
+        read_links = getattr(self.store, "discovery_items", self.store.items)
+        rows = [row for item in read_links('datalinks') if item['status']=='available' and (not bounded or item['key'] in keys)
                 for row in (item.get('payload') or {}).get('rows', [])]
         extraction = (self.store.get_meta('active_discovery_configuration') or {}).get('scrape_fulltext_accessions', self.manifest.get('scrape_fulltext_accessions', True))
-        records = [record for item in self.store.items('publication_text') if (not bounded or item['key'] in keys) and extraction
+        records = [record for item in read_links('publication_text') if (not bounded or item['key'] in keys) and extraction
                    for record in (item.get('payload') or {}).get('records', [])]
         graph_owner = wrapper if hasattr(wrapper, "accessions_from_link_graph") else EuropePMCWrapper()
         graph = graph_owner.accessions_from_link_graph(publications, checkpoint_store=self.store, cached_only=True)

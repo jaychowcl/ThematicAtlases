@@ -400,7 +400,18 @@ class CollectDatasetsWorkflow:
             checkpoint_store.validate_fingerprint(fingerprint_configuration)
         logger.info("Atlas collect_datasets progress stage=collect-accessions")
         from ThematicAtlases.runtime.conversion_records import reference_scope
-        with reference_scope(checkpoint_store):
+        from ThematicAtlases.workflows.collection_overlap import managed_collection
+        review_options = None
+        if theme and _thematic_review and not stop_before_review and stop_after != "metadata":
+            review_options = dict(theme=theme, reviewer=reviewer, strategy=review_strategy,
+                                  max_review_criteria=max_review_criteria, review_filter=review_filter)
+        from ThematicAtlases.pipeline import DISCOVERY_STOP_STAGES
+        with reference_scope(checkpoint_store), managed_collection(
+            checkpoint_store, getattr(context, "_runtime_factory", None), metadata_repositories,
+            enabled=(collect_metadata and not review_before_metadata and stop_after not in DISCOVERY_STOP_STAGES
+                     and not getattr(context, "_collection_services_overridden", False)),
+            review_options=review_options,
+        ):
             accessions = context._collect_jsons(
                 query=query,
                 file=file,

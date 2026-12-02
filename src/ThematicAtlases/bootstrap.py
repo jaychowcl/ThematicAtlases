@@ -235,7 +235,13 @@ class AtlasRuntimeFactory:
         # In particular never replace a caller's explicitly injected services.
         if configuration.get('publication_text_reviewer') is None:
             configuration['publication_text_reviewer'] = self.build_reviewer()
-        return Atlas(metadata=metadata, **configuration)
+        atlas = Atlas(metadata=metadata, **configuration)
+        # Background collection needs the same provider/reviewer factories as the final pass.
+        if not any(services.get(key) is not None for key in ("collector", "filterer", "publication_text_reviewer", "metadata_handlers", "epmc_wrapper_factory")):
+            atlas._runtime_factory = self
+        else:
+            atlas._collection_services_overridden = True
+        return atlas
 
 
 def runtime_factory_for_manifest(manifest):

@@ -121,7 +121,13 @@ class AtlasCollector:
             metadata_repositories=selected_repositories,
         )
         if collect_metadata:
+            from ThematicAtlases.workflows.collection_overlap import current
+            overlap = current(checkpoint_store)
+            if overlap is not None:
+                overlap.finish_discovery()
             self._set_pipeline_stage(checkpoint_store, "metadata", "running")
+            if overlap is not None:
+                overlap.start_review(result)
             logger.info("Atlas collect_jsons progress stage=collect-accession-metadata")
             result = self.collect_accession_metadata(
                 jsons=result,

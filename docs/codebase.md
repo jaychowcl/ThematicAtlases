@@ -1334,6 +1334,32 @@ and [`archive_existing_runs`](../src/ThematicAtlases/run_archive.py).
 <a id="workflow-independent-review"></a>
 ### Workflow 6: Independent publication review
 
+A metadata-first collection with a checkpoint and `TA_COLLECTION_OVERLAP=1`
+supervises one background task. During publication text retries it passes
+known studies to the ordinary accession-locked conversion path. Discovery then
+merges all sources in order. During metadata conversion it indexes paper-to-study
+links, checks settled publication text, GEO links and every referenced GDS
+summary, and loads metadata only for affected papers. The configured reviewer
+uses the same per-paper lock, input hash, criteria and provider as final review.
+The final pass evaluates changed inputs and owns pruning. Stop-before-review and
+stop-after-metadata bypass the early reviewer. A clean handoff lets an active
+review finish. Interruptions leave committed study and paper outcomes reusable.
+
+`CheckpointStore.item_states` reads bounded scheduling fields in input order.
+Settled text receipts are read in groups of 16. Every potential request is
+rechecked under its item lock. Legacy inline conversion summaries and routing
+headers are filled on demand. A source-row trigger invalidates the cached
+projection on replacement or import. Full metadata and past attempts still
+resolve through the original receipts.
+
+`TA_METADATA_WORKERS=2` enables a single-process pilot with two independent
+converters when `SCIENTIFIC_PROVIDER_SHARED_LIMITS=atlas` is selected. Each
+pair requires complete fingerprinted family evidence, at most 128 samples per
+study and current system/cgroup headroom. Other studies run alone. Results
+retain discovery order and each study commits independently. The default is
+one converter. The replay commands for the implementation tests are
+`pytest tests/test_collection_overlap.py tests/test_study_scheduling.py`.
+
 The independent worker reviews a stable or growing trace snapshot without
 rerunning discovery and may safely coexist with a cooperating collector while
 that collector remains in its advertised Datalinks phase.

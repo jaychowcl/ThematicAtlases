@@ -103,7 +103,8 @@ class AtlasFilterer:
         with open(file, encoding="utf-8") as handle:
             return json.load(handle)
 
-    def publication_key(self, publication: dict) -> tuple:
+    @staticmethod
+    def publication_key(publication: dict) -> tuple:
         return (
             publication.get("source", ""),
             publication.get("epmc_id", ""),

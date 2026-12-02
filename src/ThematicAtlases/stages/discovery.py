@@ -112,6 +112,10 @@ class DiscoveryStage:
             )
         enriched_publications = publications
         scraped = []
+        from ThematicAtlases.workflows.collection_overlap import current
+        overlap = current(checkpoint_store)
+        if overlap is not None:
+            overlap.start_known(publications)
         if scrape_fulltext_accessions:
             stage_owner._set_pipeline_stage(checkpoint_store, "publication-text", "running")
             text_options = {"publications": publications}

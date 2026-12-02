@@ -69,6 +69,7 @@ class TraceStageWorker:
             raise ValueError("item_limit must be a positive integer")
         directory = Path(trace_dir)
         self._cancellation_check = cancelled
+        self._stage = stage
         trace = DevTraceWriter.existing(directory)
         from ThematicAtlases.bootstrap import runtime_factory_for_manifest
         self._trace_factory = runtime_factory_for_manifest(self._read_manifest(directory))
@@ -677,7 +678,11 @@ class TraceStageWorker:
     def _worker_allowed(self, store) -> bool:
         if self._explicitly_paused(store):
             return True
-        return store.get_meta("pipeline_position", {}).get("phase") == "datalinks"
+        from .collection_overlap import review_phase
+        position = store.get_meta("pipeline_position", {})
+        if getattr(self, "_stage", None) == "review":
+            return review_phase(position)
+        return position.get("phase") == "datalinks"
 
     def _cancelled(self) -> bool:
         return bool(

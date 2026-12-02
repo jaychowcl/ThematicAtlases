@@ -304,8 +304,8 @@ Use `--query <keyword>` when the id is unknown.
 - id: workflow-independent-review
   title: [Independent review workflow](codebase.md#workflow-independent-review)
   anchor: workflow-independent-review
-  purpose: Bounded independent review of a deterministic trace snapshot while the main collector remains in Datalinks, with canonical checkpoint reuse.
-  keywords: publication reviewer, TracePublicationReviewResumer, collect_metadata, publication_limit, main_pipeline_phase, item deadline, bounded lock, incremental_review_progress, checkpoint reuse, provider pacing, defer_metadata_errors, metadata_summary, transient retry, terminal manual retry, require_resolved_metadata, available, partial, unavailable, error, pending, review_relevancy, reviewer identity, provider, model, generation, prompt digest, direct
+  purpose: Independent Datalinks review and opt-in collection-supervised metadata review with per-paper checkpoint reuse.
+  keywords: TA_COLLECTION_OVERLAP, TA_METADATA_WORKERS, PublicationFrontier, legacy projection cache, family admission, publication reviewer, TracePublicationReviewResumer, collect_metadata, publication_limit, main_pipeline_phase, item deadline, bounded lock, incremental_review_progress, checkpoint reuse, provider pacing, defer_metadata_errors, metadata_summary, transient retry, terminal manual retry, require_resolved_metadata, available, partial, unavailable, error, pending, review_relevancy, reviewer identity, provider, model, generation, prompt digest, direct
 
 - id: workflow-metadata-repair
   title: [Metadata resume, audit, and repair workflow](codebase.md#workflow-metadata-repair)

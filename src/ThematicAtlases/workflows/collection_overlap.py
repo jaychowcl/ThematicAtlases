@@ -1,0 +1,257 @@
+"""Schedule checkpoint-backed study work and thematic review alongside collection."""
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from contextvars import ContextVar, copy_context
+import heapq
+import logging
+import os
+from threading import Condition, Event
+
+from ThematicAtlases.runtime.conversion_records import reference_scope
+from ThematicAtlases.runtime.conversion_scope import excluded_keys
+
+logger = logging.getLogger(__name__)
+_current = ContextVar("atlas_collection_overlap", default=None)
+
+
+def review_phase(position):
+    return position.get("phase") == "datalinks" or (
+        position.get("early_review") is True and position.get("stage") == "metadata"
+        and position.get("state") == "running"
+    )
+
+
+def current(store):
+    session = _current.get()
+    return session if session is not None and session.store is store else None
+
+
+class PublicationFrontier:
+    """A paper becomes a candidate when every linked source study is settled."""
+    def __init__(self, records, collector, repositories, store):
+        from ThematicAtlases.filterer.filterer import AtlasFilterer
+        from .worker import TraceStageWorker
+        self.records = records
+        self.by_publication = defaultdict(list)
+        self.by_study = defaultdict(set)
+        self.studies = defaultdict(set)
+        pubs = {}
+        indirect = store.item_states("geo_resolution", [
+            r["datalink_id"].upper() for r in records if r["datalink_id"].upper().startswith(("GSM", "GDS"))
+        ])
+        for index, row in enumerate(records):
+            repo = collector.metadata_repository(row, repositories)
+            if not repo:
+                continue
+            accession = str(row["datalink_id"]).upper()
+            if repo == "geo" and not accession.startswith("GSE"):
+                mapping = indirect.get(accession, {})
+                if mapping.get("status") == "no_data":
+                    continue
+                accession = mapping.get("gse_accession") or accession
+            key = f"{repo}:{accession}"
+            for pub in row.get("publications", ()):
+                identity = AtlasFilterer.publication_key(pub)
+                pubs[identity] = pub
+                self.by_publication[identity].append(index)
+                self.by_study[key].add(identity)
+                self.studies[identity].add(key)
+        text_key = TraceStageWorker.publication_checkpoint_key
+        refs = [text_key(p) for p in pubs.values()]
+        links = store.item_states("datalinks", refs)
+        texts = store.item_states("publication_text", refs)
+        graphs = store.item_states("pubmed_gds_links", [str(p["pmid"]) for p in pubs.values() if p.get("pmid")])
+        summaries = store.item_states("gds_summaries", [str(uid) for g in graphs.values() for uid in g["target_uids"]])
+        self.eligible = set()
+        for identity, pub in pubs.items():
+            ref = text_key(pub)
+            text = texts.get(ref, {})
+            if links.get(ref, {}).get("status") not in TraceStageWorker.TERMINAL_DATALINK_STATUSES:
+                continue
+            if text.get("status") != "available" or not text.get("extraction_complete"):
+                continue
+            if pub.get("pmid"):
+                graph = graphs.get(str(pub["pmid"]), {})
+                if graph.get("status") not in {"available", "no_data"} or any(
+                    summaries.get(str(uid), {}).get("status") not in {"available", "no_data"}
+                    for uid in graph.get("target_uids", ())
+                ):
+                    continue
+            self.eligible.add(identity)
+        self.settled = set()
+        self.refresh(store, self.by_study)
+
+    def refresh(self, store, keys):
+        states = store.item_states("metadata_conversion", keys)
+        self.settled.difference_update(keys)
+        self.settled.update(k for k, s in states.items() if s["status"] in {"available", "no_data"})
+        self.settled.update(excluded_keys(store))
+
+    def ready(self, papers):
+        return {p for p in papers if p in self.eligible and self.studies[p] <= self.settled}
+
+    def selection(self, papers):
+        from ThematicAtlases.filterer.filterer import AtlasFilterer
+        indices = sorted({i for p in papers for i in self.by_publication[p]})
+        return [{**self.records[i], "publications": [
+            pub for pub in self.records[i]["publications"]
+            if AtlasFilterer.publication_key(pub) in papers
+        ]} for i in indices]
+
+
+class CollectionOverlap:
+    def __init__(self, store, factory, repositories, options):
+        self.store = store
+        self.factory = factory
+        self.repositories = repositories
+        self.options = options
+        self.changed = set()
+        self.condition = Condition()
+        self.stopping = Event()
+        self.cancelled = Event()
+        self.discovery_done = Event()
+        self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="atlas-collection")
+        self.task = None
+
+    def start_known(self, publications):
+        if self.task is not None:
+            return
+        from ThematicAtlases.runtime.views import CheckpointViews
+        def run():
+            collector = self.factory.build_collector()
+            rows = CheckpointViews(self.store).discovery(publications=publications, wrapper=self.factory.epmc_wrapper_factory())
+            known = collector.filter_accessions(rows, self.repositories)
+            # Resolve previously mapped GEO samples/series through the ordinary cached
+            # path. The later live discovery pass retains ownership of new links.
+            groups = defaultdict(list)
+            for row in known:
+                groups[collector.metadata_repository(row, self.repositories)].append(row)
+            ordered = []
+            for repo, group in groups.items():
+                if repo == "geo":
+                    from ThematicAtlases.integrations.geo import GEOWrapper
+                    group = GEOWrapper()._resolve_records(group, self.store, cached_only=True)
+                for ordinal, row in enumerate(group):
+                    ordered.append((ordinal, row))
+            keys = [self._key(collector, row) for _, row in ordered]
+            existing = self.store.item_states("metadata_conversion", keys)
+            excluded = excluded_keys(self.store)
+            seen = set()
+            for key, (ordinal, row) in zip(keys, ordered):
+                if self.discovery_done.is_set():
+                    break
+                status = existing.get(key, {}).get("status")
+                if not key or key in seen or key in excluded or status not in {None, "pending", "retryable_error"}:
+                    continue
+                seen.add(key)
+                repo = collector.metadata_repository(row, self.repositories)
+                collector.collect_accession_metadata(
+                    jsons=[{**row, "_atlas_prefetch_ordinal": ordinal}],
+                    metadata_repositories=[repo], checkpoint_store=self.store,
+                )
+        self.task = self.pool.submit(copy_context().run, run)
+
+    def _key(self, collector, row):
+        repo = collector.metadata_repository(row, self.repositories)
+        accession = str(row["datalink_id"]).upper()
+        if repo is None or (repo == "geo" and not accession.startswith("GSE")):
+            return None
+        return f"{repo}:{accession}"
+
+    def finish_discovery(self):
+        self.discovery_done.set()
+        if self.task is not None:
+            self.task.result()
+            self.task = None
+
+    def start_review(self, rows):
+        if self.options is not None:
+            self.store.set_meta("pipeline_position", {"early_review": True})
+            self.task = self.pool.submit(copy_context().run, self.review, rows)
+
+    def notify(self, key):
+        with self.condition:
+            self.changed.add(key)
+            self.condition.notify()
+
+    def review(self, rows):
+        from ThematicAtlases.filterer.resume import TracePublicationReviewResumer
+        from .worker import stage_worker_activity_lock, StageWorkerBusy
+        collector = self.factory.build_collector()
+        reviewer = self.factory.build_reviewer(cancelled=self.cancelled.is_set)
+        filterer = self.factory.build_filterer(reviewer)
+        model = self.options["reviewer"]
+        try:
+            with stage_worker_activity_lock(self.store.path.parent, "review"):
+                frontier = PublicationFrontier(rows, collector, self.repositories, self.store)
+                waiting = frontier.ready(frontier.eligible)
+                queue = sorted(waiting)
+                logger.info("Early review candidates=%d linked_papers=%d", len(queue), len(frontier.studies))
+                while not self.stopping.is_set():
+                    with self.condition:
+                        self.condition.wait_for(lambda: queue or self.changed or self.stopping.is_set())
+                        changed, self.changed = self.changed, set()
+                    if self.stopping.is_set():
+                        break
+                    if changed:
+                        frontier.refresh(self.store, changed)
+                        affected = {p for k in changed for p in frontier.by_study.get(k, ())}
+                        for p in sorted(frontier.ready(affected) - waiting):
+                            waiting.add(p)
+                            heapq.heappush(queue, p)
+                    if not queue:
+                        continue
+                    paper = heapq.heappop(queue)
+                    waiting.remove(paper)
+                    if paper not in frontier.ready({paper}):
+                        continue
+                    selected = frontier.selection({paper})
+                    with reference_scope(self.store):
+                        projected = collector.available_accession_metadata(selected, self.repositories, self.store)
+                    ready = TracePublicationReviewResumer._resolved_metadata_publications(
+                        accessions=projected, filterer=filterer, defer_metadata_errors=True)
+                    if not ready or self.stopping.is_set():
+                        continue
+                    texts = filterer.collect_publication_texts(ready, checkpoint_store=self.store)
+                    attached = filterer.accessions_with_publication_text_refs(ready, texts)
+                    if texts and not self.stopping.is_set():
+                        if model is None:
+                            model = reviewer._reviewer(max_review_criteria=self.options["max_review_criteria"])
+                        reviewer.review_publication_texts(
+                            publication_texts=texts, contexts=reviewer.publication_review_contexts(attached),
+                            checkpoint_store=self.store, **{**self.options, "reviewer": model})
+        except StageWorkerBusy:
+            logger.info("Existing review worker owns this trace")
+
+    def close(self, *, interrupted=False):
+        if interrupted:
+            self.cancelled.set()
+        self.discovery_done.set()
+        with self.condition:
+            self.stopping.set()
+            self.condition.notify_all()
+        try:
+            if self.task is not None:
+                self.task.result()
+        finally:
+            self.pool.shutdown(wait=True)
+            self.store.set_meta("pipeline_position", {"early_review": False})
+
+
+@contextmanager
+def managed_collection(store, factory, repositories, *, enabled, review_options):
+    if not enabled or store is None or factory is None or os.getenv("TA_COLLECTION_OVERLAP") != "1":
+        yield
+        return
+    session = CollectionOverlap(store, factory, repositories, review_options)
+    token = _current.set(session)
+    try:
+        yield
+    except BaseException:
+        session.close(interrupted=True)
+        raise
+    else:
+        session.close()
+    finally:
+        _current.reset(token)

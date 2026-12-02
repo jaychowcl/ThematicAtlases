@@ -5,6 +5,8 @@ from functools import lru_cache
 import hashlib
 from importlib.metadata import version
 import json
+import os
+import threading
 from pathlib import Path
 from uuid import uuid4
 from ThematicAtlases.runtime.metadata_recovery import current_retry_scope, has_packages, metadata_work_state, METADATA_ACTIONABLE
@@ -35,70 +37,112 @@ def conversion_identity():
 
 
 class MetadataConversionAdapter:
-    def __init__(self, repository, *, converter=None, resource_profile="standard", enrichment="standard", required_sample_taxon=None):
+    def __init__(self, repository, *, converter=None, worker_factory=None, resource_profile="standard", enrichment="standard", required_sample_taxon=None):
         self.repository = repository
         self.required_sample_taxon = conversion_scope.policy_taxon(None, required_sample_taxon)
         self.converter = converter if converter is not None else Converter()
+        self.worker_factory = worker_factory or (Converter if converter is None else None)
+        self._worker_metrics = []
         self.profile = resource_profile if isinstance(resource_profile, ResourceProfile) else get_resource_profile(resource_profile)
         self.settings = {"out_type": "json", "enrichment": enrichment, "expand_studies": True,
                          "resource_profile": asdict(self.profile), "msc": conversion_identity()}
         self.input_hash = hashlib.sha256(json.dumps(self.settings, sort_keys=True).encode()).hexdigest()
 
     def metrics(self):
-        return request_metrics(self.converter)
+        return request_metrics(self.converter, *self._worker_metrics)
 
     def collect(self, records, store=None, *, cached_only=False):
         result = []
         project = isinstance(store, CheckpointStore)
         taxon = conversion_scope.policy_taxon(store, self.required_sample_taxon, initialize=not cached_only)
-        for ordinal, record in enumerate(records):
-            accession = str(record.get("datalink_id") or "").strip().upper()
-            key = f"{self.repository}:{accession}"
-            with store.item_lock(STAGE, key) if store is not None and not cached_only else nullcontext():
-                bounded = store is not None and hasattr(store, "put_conversion")
-                saved = None
-                if store is not None:
-                    saved = store.get(STAGE, key, summary=True) if bounded else store.get(STAGE, key)
-                decision = conversion_scope.decision_for(store, key, taxon)
-                if conversion_scope.is_exclusion(decision, taxon):
-                    if not cached_only:
-                        conversion_scope.save_screen(store, key, ordinal, decision, record)
-                    continue
-                compatible = conversion_scope.compatible(store, key, saved, self.input_hash)
-                scope = current_retry_scope(store)
-                state = metadata_work_state(saved, compatible=compatible, key=key, scope=scope)
-                if cached_only or state not in METADATA_ACTIONABLE:
-                    if compatible and project:
-                        result.extend(self._project(record, store, saved))
-                        continue
-                    if compatible and bounded:
-                        saved = store.get(STAGE, key)
-                    result.extend(self.records(record, saved if compatible else None))
-                    continue
-                if scope:
-                    scope.attempted.add(key)
-                if state == 'provider_recovery' and saved.get('ena_origin') and project:
-                    from ThematicAtlases.runtime.ena_repairs import repair
-                    repair(store,key,saved,lambda request,runs: self.converter.retry_ena_file_report(
-                        request,runs,resource_profile=self.profile))
-                    result.extend(self._project(record,store,store.get(STAGE,key,summary=True)))
-                    continue
-                trigger = {"provider_recovery": "provider_recovery", "manual_retry": "manual"}.get(state, "collection")
-                previous = saved if compatible and has_packages(saved) else None
-                converter = self.converter
-                if taxon:
-                    decision, converter = converter.screen_sample_taxon(accession, taxon, resource_profile=self.profile)
-                    conversion_scope.save_screen(store, key, ordinal, decision, record)
-                    if conversion_scope.is_exclusion(decision, taxon):
-                        continue
-                saved = self._convert(record, accession, key, ordinal, store, previous, trigger, bounded, converter)
-                if project:
-                    result.extend(self._project(record, store, store.get(STAGE, key, summary=True)))
-                    continue
-                if bounded:
-                    saved = store.get(STAGE, key)
-                result.extend(self.records(record, saved))
+        def run(ordinal, record, converter):
+            if "_atlas_prefetch_ordinal" in record:
+                record = dict(record)
+                ordinal = record.pop("_atlas_prefetch_ordinal")
+            return self._collect_study(ordinal, record, converter, store, cached_only, project, taxon)
+
+        if (os.getenv("TA_METADATA_WORKERS") == "2" and os.getenv("SCIENTIFIC_PROVIDER_SHARED_LIMITS") == "atlas"
+                and self.worker_factory and project and not cached_only):
+            from .study_scheduling import family_samples, ordered_studies
+            workers = threading.local()
+            instances = []
+            def execute(ordinal, record):
+                if threading.current_thread() is owner:
+                    return run(ordinal, record, self.converter)
+                if not hasattr(workers, "converter"):
+                    workers.converter = self.worker_factory()
+                    instances.append(workers.converter)
+                return run(ordinal, record, workers.converter)
+            def size(record):
+                key = f"{self.repository}:{str(record.get('datalink_id') or '').strip().upper()}"
+                return family_samples(conversion_scope.decision_for(store, key, taxon))
+            owner = threading.current_thread()
+            try:
+                for projected in ordered_studies(records, execute, size):
+                    result.extend(projected)
+            finally:
+                self._worker_metrics.extend(request_metrics(worker) for worker in instances)
+        else:
+            for ordinal, record in enumerate(records):
+                result.extend(run(ordinal, record, self.converter))
         return result if not project or references_enabled(store) else materialized_records(result)
+
+    def _collect_study(self, ordinal, record, converter, store, cached_only, project, taxon):
+        result = []
+        accession = str(record.get("datalink_id") or "").strip().upper()
+        key = f"{self.repository}:{accession}"
+        with store.item_lock(STAGE, key) if store is not None and not cached_only else nullcontext():
+            bounded = store is not None and hasattr(store, "put_conversion")
+            saved = None
+            if store is not None:
+                saved = store.get(STAGE, key, summary=True) if bounded else store.get(STAGE, key)
+            decision = conversion_scope.decision_for(store, key, taxon)
+            if conversion_scope.is_exclusion(decision, taxon):
+                if not cached_only:
+                    conversion_scope.save_screen(store, key, ordinal, decision, record)
+                return result
+            compatible = conversion_scope.compatible(store, key, saved, self.input_hash)
+            scope = current_retry_scope(store)
+            state = metadata_work_state(saved, compatible=compatible, key=key, scope=scope)
+            if cached_only or state not in METADATA_ACTIONABLE:
+                if compatible and project:
+                    result.extend(self._project(record, store, saved))
+                    return result
+                if compatible and bounded:
+                    saved = store.get(STAGE, key)
+                result.extend(self.records(record, saved if compatible else None))
+                return result
+            from ThematicAtlases.workflows.collection_overlap import current
+            overlap = current(store)
+            if scope:
+                scope.attempted.add(key)
+            if state == 'provider_recovery' and saved.get('ena_origin') and project:
+                from ThematicAtlases.runtime.ena_repairs import repair
+                repair(store,key,saved,lambda request,runs: converter.retry_ena_file_report(
+                    request,runs,resource_profile=self.profile))
+                if overlap is not None:
+                    overlap.notify(key)
+                result.extend(self._project(record,store,store.get(STAGE,key,summary=True)))
+                return result
+            trigger = {"provider_recovery": "provider_recovery", "manual_retry": "manual"}.get(state, "collection")
+            previous = saved if compatible and has_packages(saved) else None
+            if taxon:
+                decision, converter = converter.screen_sample_taxon(accession, taxon, resource_profile=self.profile)
+                conversion_scope.save_screen(store, key, ordinal, decision, record)
+                if conversion_scope.is_exclusion(decision, taxon):
+                    if overlap is not None:
+                        overlap.notify(key)
+                    return result
+            saved = self._convert(record, accession, key, ordinal, store, previous, trigger, bounded, converter)
+            if overlap is not None:
+                overlap.notify(key)
+            if project:
+                result.extend(self._project(record, store, store.get(STAGE, key, summary=True)))
+                return result
+            if bounded:
+                saved = store.get(STAGE, key)
+            result.extend(self.records(record, saved))
+        return result
 
     def _project(self, record, store, saved):
         source, payload, headers = projected_payload(store, saved)

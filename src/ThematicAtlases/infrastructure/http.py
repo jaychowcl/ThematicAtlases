@@ -11,9 +11,10 @@ from typing import Any
 from urllib.parse import urljoin, urlsplit
 
 import requests
+from contextlib import contextmanager
 from meta_standards_converter.helpers.request_helper import (
     HostRequestCooldownDeferred,
-    HostRequestGate,
+    HostRequestGate, RateLimitedRequester, provider_request_policy, shared_start_interval,
 )
 from meta_standards_converter.runtime_contracts import (
     ResourceProfile,
@@ -156,87 +157,37 @@ class RequestPolicy:
 
     def _get(self, url, params, retry_exceptions, raise_for_status, retry_limit):
         for attempt in range(retry_limit + 1):
+            lane, _ = provider_request_policy(url, params)
             try:
-                response = self._request_with_redirects(url, params=params)
+                with self._request_with_redirects(url, params=params) as (response, lane):
+                    retry = response.status_code in self.retry_statuses and attempt < retry_limit
+                    throttled = response.status_code in {403, 429} or (
+                        response.status_code in self.retry_statuses and response.headers.get("Retry-After"))
+                    if retry or throttled:
+                        delay = self.retry_delay(response, attempt, random_value=self._random_value)
+                        retry_at = self._host_gate.defer(lane, delay_seconds=delay, clock=self._wall_clock)
+                        setattr(response, "_thematic_atlases_retry_at", retry_at)
+                    if retry:
+                        self._logger.debug("%s retry status=%s attempt=%s delay=%s",
+                                           self._name, response.status_code, attempt + 1, delay)
+                    if not retry:
+                        if raise_for_status:
+                            response.raise_for_status()
+                        self._enforce_response_limit(response)
+                        return response
+                    self._close(response)
             except requests.RequestException as error:
-                if not retry_exceptions or attempt >= retry_limit:
+                # A returned HTTP failure or a body-validation failure is already final.
+                if not getattr(error, "_atlas_transport_failure", False) or not retry_exceptions or attempt >= retry_limit:
                     raise
-                delay = self.retry_delay(
-                    None,
-                    attempt,
-                    random_value=self._random_value,
-                )
-                host = (urlsplit(url).hostname or "").casefold().rstrip(".")
-                retry_at = self._host_gate.defer(
-                    host,
-                    delay_seconds=delay,
-                    clock=self._wall_clock,
-                )
-                self.retry_count += 1
-                self._logger.debug(
-                    "%s retry error_type=%s attempt=%s delay=%s",
-                    self._name,
-                    type(error).__name__,
-                    attempt + 1,
-                    delay,
-                )
-                if delay > self.max_inline_wait:
-                    raise HostRequestCooldownDeferred(host, retry_at) from error
-                self._sleep_and_advance(delay)
-                self.rate_wait_seconds += delay
-                continue
-
-            try:
-                if response.status_code in self.retry_statuses and attempt < retry_limit:
-                    delay = self.retry_delay(
-                        response,
-                        attempt,
-                        random_value=self._random_value,
-                    )
-                    host = (urlsplit(url).hostname or "").casefold().rstrip(".")
-                    retry_at = self._host_gate.defer(
-                        host,
-                        delay_seconds=delay,
-                        clock=self._wall_clock,
-                    )
-                    self.retry_count += 1
-                    self._logger.debug(
-                        "%s retry status=%s attempt=%s delay=%s",
-                        self._name,
-                        response.status_code,
-                        attempt + 1,
-                        delay,
-                    )
-                    self._close(response)
-                    if delay > self.max_inline_wait:
-                        raise HostRequestCooldownDeferred(host, retry_at)
-                    self._sleep_and_advance(delay)
-                    self.rate_wait_seconds += delay
-                    continue
-                if response.status_code in {403, 429} or (
-                    response.status_code in self.retry_statuses and response.headers.get("Retry-After")
-                ):
-                    delay = self.retry_delay(
-                        response,
-                        attempt,
-                        random_value=self._random_value,
-                    )
-                    retry_at = self._host_gate.defer(
-                        (urlsplit(url).hostname or "").casefold().rstrip("."),
-                        delay_seconds=delay,
-                        clock=self._wall_clock,
-                    )
-                    setattr(response, "_thematic_atlases_retry_at", retry_at)
-                if raise_for_status:
-                    response.raise_for_status()
-                self._enforce_response_limit(response)
-                return response
-            except BaseException:
-                try:
-                    self._close(response)
-                except BaseException:
-                    pass  # Cleanup must not replace the original failure/cancellation.
-                raise
+                lane = error._atlas_service
+                delay = self.retry_delay(None, attempt, random_value=self._random_value)
+                retry_at = self._host_gate.defer(lane, delay_seconds=delay, clock=self._wall_clock)
+            self.retry_count += 1
+            if delay > self.max_inline_wait:
+                raise HostRequestCooldownDeferred(lane, retry_at)
+            self._sleep_and_advance(delay)
+            self.rate_wait_seconds += delay
         raise RuntimeError("bounded HTTP retry loop terminated without a response")
 
     def wait(self, delay: int | float) -> None:
@@ -256,7 +207,7 @@ class RequestPolicy:
         """Persist one retry cooldown and honor it within the inline budget."""
 
         self._validate_url(url)
-        host = (urlsplit(url).hostname or "").casefold().rstrip(".")
+        host, _ = provider_request_policy(getattr(response, "url", None) or url)
         delay = self.retry_delay(
             response,
             attempt,
@@ -283,6 +234,7 @@ class RequestPolicy:
         elapsed = max(time.time() - started, 0.0)
         self._wall_clock_offset += max(float(delay) - elapsed, 0.0)
 
+    @contextmanager
     def _request_with_redirects(
         self,
         url: str,
@@ -306,27 +258,39 @@ class RequestPolicy:
             )
             self._add_supported_argument(request_get, arguments, "stream", True)
             host = (urlsplit(current).hostname or "").casefold().rstrip(".")
-            waited = self._host_gate.wait(
-                host,
-                min_interval_seconds=self._host_interval(host),
-                max_wait_seconds=self.max_inline_wait,
-                sleep=self._sleep_and_advance,
-                clock=self._wall_clock,
-            )
-            self.rate_wait_seconds += float(waited)
-            self.provider_attempts += 1
-            response = request_get(**arguments)
-            if response.status_code not in REDIRECT_STATUSES:
-                return response
+            lane, default_interval = provider_request_policy(current, arguments.get("params"))
+            interval = self._host_interval(host)
+            if lane != host:
+                interval = max(interval, default_interval)
+            permit = RateLimitedRequester.acquire_host_slot(lane.split("/")[0], self.resource_profile.network_workers)
             try:
-                location = response.headers.get("Location")
-            except BaseException:
+                waited = self._host_gate.wait(
+                    lane, min_interval_seconds=shared_start_interval(lane, interval, url=current),
+                    max_wait_seconds=self.max_inline_wait, sleep=self._sleep_and_advance, clock=self._wall_clock)
+                self.rate_wait_seconds += float(waited)
+                self.provider_attempts += 1
                 try:
+                    response = request_get(**arguments)
+                except requests.RequestException as error:
+                    error._atlas_transport_failure = True
+                    error._atlas_service = lane
+                    raise
+                if response.status_code not in REDIRECT_STATUSES:
+                    try:
+                        yield response, lane
+                    except BaseException:
+                        try:
+                            self._close(response)
+                        except BaseException:
+                            pass
+                        raise
+                    return
+                try:
+                    location = response.headers.get("Location")
+                finally:
                     self._close(response)
-                except BaseException:
-                    pass
-                raise
-            self._close(response)
+            finally:
+                RateLimitedRequester.release_host_slot(permit)
             if not location:
                 raise RequestSecurityError("redirect response omitted Location")
             if redirect_count >= self.resource_profile.max_redirects:
