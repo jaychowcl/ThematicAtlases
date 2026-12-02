@@ -195,7 +195,13 @@ class CheckpointViews:
             context_records, _ = partition_unsupported_accessions(context_records)
         context_records = AtlasFilterer().accessions_with_publication_text_refs(
             context_records, self.publication_texts(contexts={}))
-        contexts = PublicationTextReviewer().publication_review_contexts(context_records)
+        from agentic_curator.curators.thematic_reviewer import fibrosis_policy
+        from . import review_metadata
+        strict = review_metadata.required(self.store)
+        contexts = PublicationTextReviewer().publication_review_contexts(context_records, theme=self.manifest.get("theme"),
+                                                                         complete_metadata=strict)
+        if strict and fibrosis_policy.applies(self.manifest.get('theme')):
+            contexts = review_metadata.with_link_identity(self.store,contexts)
         texts = self.publication_texts(contexts=contexts)
         records = AtlasFilterer().accessions_with_publication_text_refs(records, texts)
         if self.manifest.get('thematic_review', bool(self.manifest.get('theme'))):

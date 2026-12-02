@@ -263,9 +263,11 @@ class CollectionOverlap:
                     if texts and not self.stopping.is_set():
                         if model is None:
                             model = reviewer._reviewer(max_review_criteria=self.options["max_review_criteria"])
+                        from agentic_curator.curators.thematic_reviewer import fibrosis_policy
+                        theme = self.options.get('theme')
                         reviewer.review_publication_texts(
                             publication_texts=texts, contexts=reviewer.publication_review_contexts(
-                                attached, **({"complete_metadata": True} if frontier.strict else {})),
+                                attached, **({"theme": theme} if fibrosis_policy.applies(theme) else {}), **({"complete_metadata": True} if frontier.strict else {})),
                             checkpoint_store=self.store, **{**self.options, "reviewer": model})
         except StageWorkerBusy:
             logger.info("Existing review worker owns this trace")

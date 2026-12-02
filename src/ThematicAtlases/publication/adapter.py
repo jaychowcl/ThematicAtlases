@@ -61,6 +61,11 @@ class AtlasDocumentAdapter:
         if not isinstance(text_map, Mapping):
             raise ValueError("legacy publication_texts must be an object")
 
+        from agentic_curator.curators.thematic_reviewer import fibrosis_policy
+        from ThematicAtlases.filterer.fibrosis_review import reconcile, associations
+        scientific = fibrosis_policy.applies(theme or atlas_metadata.get("theme"))
+        if scientific:
+            text_map = reconcile(records, text_map)
         publications, publication_by_reference = self._publications(records, text_map)
         detail_by_dataset = {
             str(item.get("datalink_id")): item
@@ -77,6 +82,10 @@ class AtlasDocumentAdapter:
             for ordinal, record in enumerate(records)
             if isinstance(record, Mapping)
         )
+        if scientific:
+            by_id = {p.publication_id: p for p in publications}
+            datasets = tuple(replace(dataset, publication_review_status=associations(dataset, by_id))
+                             for dataset in datasets)
         options = {
             str(key): deepcopy(value)
             for key, value in config.items()

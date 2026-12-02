@@ -259,11 +259,14 @@ class AtlasFilterer:
             proofs = review_metadata.eligible_proofs(checkpoint_store, publication_texts)
             candidates = {ref: text for ref, text in publication_texts.items() if ref in proofs}
 
+        from agentic_curator.curators.thematic_reviewer import fibrosis_policy
+        scientific = {"theme": theme} if fibrosis_policy.applies(theme) else {}
+
         def build_contexts(records):
             if not strict:
-                return owner.publication_review_contexts(accessions=records)
+                return owner.publication_review_contexts(accessions=records, **scientific)
             contexts = owner.publication_review_contexts(
-                accessions=review_metadata.select_publications(records, candidates), complete_metadata=True)
+                accessions=review_metadata.select_publications(records, candidates), complete_metadata=True, **scientific)
             for ref in list(candidates):
                 if not review_metadata.matches(checkpoint_store, contexts.get(ref, {}), proofs[ref]):
                     del candidates[ref]

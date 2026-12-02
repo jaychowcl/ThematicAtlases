@@ -2,7 +2,7 @@
 from __future__ import annotations
 from dataclasses import dataclass
 from agentic_curator.llm.generation import operation_context
-from ThematicAtlases.runtime.review_usage import account_review, apply_review_retry, attested_decision, ReviewLimit
+from ThematicAtlases.runtime.review_usage import account_review, apply_review_retry, attested_decision, ReviewLimit, ReviewUsage
 from typing import Any, TYPE_CHECKING
 from .results import ReviewResult
 if TYPE_CHECKING:
@@ -212,6 +212,8 @@ class PublicationReviewStage:
                     error_type=type(error).__name__,
                     failure_category=failure_category(error),
                 )
+            if hasattr(checkpoint_store, "_connection"):
+                ReviewUsage(checkpoint_store).check_failures()
             return {
                 "publication_text": publication_text,
                 "reviewed": 0,

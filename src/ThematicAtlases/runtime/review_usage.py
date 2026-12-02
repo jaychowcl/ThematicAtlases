@@ -26,11 +26,30 @@ class ReviewUsage:
         self.tokens = _setting("TA_REVIEW_TOKEN_LIMIT")
         self.failures = _setting("TA_REVIEW_FAILURE_LIMIT")
         with store._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
             db.execute("""CREATE TABLE IF NOT EXISTS review_model_calls(
                 call_id TEXT UNIQUE NOT NULL, publication_id TEXT, operation TEXT, model TEXT, provider TEXT,
                 started_at TEXT DEFAULT CURRENT_TIMESTAMP, state TEXT, provider_call_id TEXT, model_version TEXT,
                 input_tokens INTEGER, output_tokens INTEGER, thinking_tokens INTEGER, cached_tokens INTEGER,
                 total_tokens INTEGER, validation TEXT, attempt INTEGER, error_type TEXT)""")
+            existing = {row[1] for row in db.execute("PRAGMA table_info(review_model_calls)")}
+            for name in ("finish_reason", "validation_reason", "reason_code"):
+                if name not in existing:
+                    db.execute(f"ALTER TABLE review_model_calls ADD COLUMN {name} TEXT")
+
+    def check_failures(self):
+        if self.failures is None:
+            return
+        with self.store._connection() as db:
+            self._check_failures(db)
+
+    def _check_failures(self, db):
+        if self.failures is None:
+            return
+        recent = db.execute("""SELECT validation FROM review_model_calls WHERE validation IS NOT NULL
+                               ORDER BY rowid DESC LIMIT ?""", (self.failures,)).fetchall()
+        if len(recent) == self.failures and all(row[0] == "invalid" for row in recent):
+            raise ReviewLimit(f"Review reached {self.failures} consecutive invalid generations")
 
     def event(self, event, fields):
         call = fields["call_id"]
@@ -43,26 +62,41 @@ class ReviewUsage:
                         FROM review_model_calls""").fetchone()
                     if total >= self.tokens or unknown:
                         raise ReviewLimit(f"Review token limit {self.tokens}: {total} reported, {unknown} unaccounted calls")
-                if self.failures is not None:
-                    recent = [r[0] for r in db.execute("""SELECT validation FROM review_model_calls
-                        WHERE validation IS NOT NULL ORDER BY rowid DESC LIMIT ?""", (self.failures,))]
-                    if len(recent) == self.failures and all(v == "invalid" for v in recent):
-                        raise ReviewLimit(f"Review reached {self.failures} consecutive invalid generations")
-                db.execute("""INSERT INTO review_model_calls(call_id,publication_id,operation,model,provider,state)
-                              VALUES(?,?,?,?,?,'started')""", (call, fields.get("publication_id"),
-                           fields.get("operation"), fields.get("model"), fields.get("provider")))
+                self._check_failures(db)
+                db.execute("""INSERT INTO review_model_calls(call_id,publication_id,operation,model,provider,attempt,state)
+                              VALUES(?,?,?,?,?,?,'started')""", (call, fields.get("publication_id"),
+                           fields.get("operation"), fields.get("model"), fields.get("provider"), fields.get("attempt")))
             elif event == "received":
                 usage = fields.get("usage") or {}
                 db.execute("""UPDATE review_model_calls SET state='received',provider_call_id=?,model_version=?,
-                       input_tokens=?,output_tokens=?,thinking_tokens=?,cached_tokens=?,total_tokens=? WHERE call_id=?""",
+                       input_tokens=?,output_tokens=?,thinking_tokens=?,cached_tokens=?,total_tokens=?,finish_reason=coalesce(?,finish_reason) WHERE call_id=?""",
                        (fields.get("provider_call_id"),fields.get("model_version"),
-                        *(usage.get(k) for k in ("input_tokens","output_tokens","thinking_tokens","cached_tokens","total_tokens")),call))
+                        *(usage.get(k) for k in ("input_tokens","output_tokens","thinking_tokens","cached_tokens","total_tokens")),fields.get("finish_reason"),call))
             elif event == "validated":
-                db.execute("UPDATE review_model_calls SET validation=?,attempt=? WHERE call_id=?",
-                           (fields["validation"],fields["attempt"],call))
+                db.execute("""UPDATE review_model_calls SET validation=?,attempt=?,finish_reason=coalesce(?,finish_reason),
+                              validation_reason=?,reason_code=? WHERE call_id=?""",
+                           (fields["validation"],fields["attempt"],fields.get("finish_reason"),
+                            fields.get("validation_reason"),fields.get("reason_code"),call))
             elif event == "failed":
-                db.execute("UPDATE review_model_calls SET state='failed',error_type=? WHERE call_id=?",
+                db.execute("UPDATE review_model_calls SET state='failed',reason_code='transport_failure',error_type=? WHERE call_id=?",
                            (fields.get("error_type"),call))
+
+
+def reported_usage(store):
+    """Include provider receipts in the final summary, preserving unreported counters as null."""
+    if not hasattr(store, '_connection'):
+        return {}
+    with store._connection() as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='review_model_calls'").fetchone():
+            return {}
+        calls = [dict(r) for r in db.execute("SELECT * FROM review_model_calls ORDER BY rowid")]
+    fields = ('input_tokens','output_tokens','thinking_tokens','cached_tokens','total_tokens')
+    totals = {}
+    for name in fields:
+        observed = [call[name] for call in calls if call[name] is not None]
+        totals[name] = sum(observed) if observed else None
+    return {'review_model_usage':{'calls':calls, 'observed_totals':totals,
+            'calls_without_reported_total':sum(c['total_tokens'] is None for c in calls)}}
 
 
 @contextmanager
@@ -88,6 +122,8 @@ def apply_review_retry(store, key, checkpoint):
         return False
     if receipt_hash(checkpoint["payload"]) != target["sha256"]:
         return False
+    if hasattr(store, "_connection") and os.getenv("TA_REVIEW_FAILURE_LIMIT"):
+        ReviewUsage(store).check_failures()
     store.request_retries(items={"thematic_review":[key]})
     return True
 

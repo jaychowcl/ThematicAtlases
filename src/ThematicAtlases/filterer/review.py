@@ -135,7 +135,7 @@ class PublicationTextReviewer:
 
         publication_texts = self.review_publication_texts(
             publication_texts=publication_texts,
-            contexts=self.publication_review_contexts(accessions=accessions),
+            contexts=self.publication_review_contexts(accessions=accessions, theme=theme),
             theme=theme,
             reviewer=reviewer,
             strategy=strategy,
@@ -149,7 +149,8 @@ class PublicationTextReviewer:
             prune_accessions=prune_accessions,
         )
 
-    def publication_review_contexts(self, accessions: list[dict], *, complete_metadata=False) -> dict:
+    def publication_review_contexts(self, accessions: list[dict], *, complete_metadata=False, theme=None) -> dict:
+        from agentic_curator.curators.thematic_reviewer import fibrosis_policy
         from ThematicAtlases.runtime.review_metadata import projected_attempt
         from ThematicAtlases.runtime.conversion_records import record_package
         contexts = {}
@@ -190,11 +191,17 @@ class PublicationTextReviewer:
                         context["accessions"].append(accession)
                 if metadata_entry_context is None:
                     context_coverage = {}
-                    metadata = build_miniml_metadata_context(
-                        record_package(record), include_series_context=True, details_out=context_coverage,
-                    )
-                    metadata_entry_context = metadata, context_coverage
-                metadata, context_coverage = metadata_entry_context
+                    package = record_package(record)
+                    catalog = None
+                    if accession and fibrosis_policy.applies(theme):
+                        catalog = fibrosis_policy.project(accession, package, reload_package=lambda row=record: record_package(row))
+                        metadata = bool(catalog["passages"])
+                        context_coverage = catalog["coverage"]
+                    else:
+                        metadata = build_miniml_metadata_context(
+                            package, include_series_context=True, details_out=context_coverage)
+                    metadata_entry_context = metadata, context_coverage, catalog
+                metadata, context_coverage, catalog = metadata_entry_context
                 if accession:
                     status = str(record.get("metadata_status") or "pending")
                     if metadata:
@@ -205,6 +212,7 @@ class PublicationTextReviewer:
                         "accession": accession,
                         "status": status,
                         "context": metadata or "",
+                        **({"fibrosis_evidence": catalog} if catalog else {}),
                         "context_coverage": context_coverage,
                     }
                     if metadata_entry not in context["metadata"]:
@@ -230,7 +238,10 @@ class PublicationTextReviewer:
         validate_max_review_criteria(max_review_criteria)
         from ThematicAtlases.runtime import review_metadata
         strict = review_metadata.required(checkpoint_store)
+        from agentic_curator.curators.thematic_reviewer import fibrosis_policy
         if strict:
+            if fibrosis_policy.applies(theme):
+                contexts = review_metadata.with_link_identity(checkpoint_store, contexts)
             proofs = review_metadata.eligible_proofs(checkpoint_store, publication_texts)
             publication_texts = {ref: pub for ref, pub in publication_texts.items()
                                  if review_metadata.matches(checkpoint_store, contexts.get(ref, {}), proofs.get(ref))}
@@ -300,6 +311,9 @@ class PublicationTextReviewer:
             with item_lock:
                 if strict:
                     current = review_metadata.eligible_proofs(checkpoint_store, [publication_ref])
+                    if 'source_study_links' in context and context['source_study_links'] != sorted(
+                            checkpoint_store.review_study_links([publication_ref]).get(publication_ref, ())):
+                        continue
                     if not review_metadata.matches(checkpoint_store, context, current.get(publication_ref)):
                         continue
                 outcome = self._review_checkpoint_item(
@@ -517,6 +531,12 @@ class PublicationTextReviewer:
         review_filter: str,
         prune_accessions: bool = False,
     ) -> tuple[list[dict], dict]:
+        from agentic_curator.curators.thematic_reviewer import fibrosis_policy
+        from .fibrosis_review import reconcile
+        scoped = {ref: paper for ref, paper in publication_texts.items()
+                  if fibrosis_policy.applies((paper.get(AGENTIC_CURATOR) or {}).get("theme"))}
+        if scoped:
+            publication_texts = {**publication_texts, **reconcile(accessions, scoped)}
         removed_judgements = self.removed_review_judgements(review_filter=review_filter)
         filtered_accessions = []
         used_refs = set()

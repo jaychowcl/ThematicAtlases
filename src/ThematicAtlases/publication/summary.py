@@ -342,6 +342,10 @@ def _native_accession_decision(assessment, review, publication, dataset):
 
 def native_quality_summary(document):
     """Report retention, review evidence and mapping coverage as separate axes."""
+    from agentic_curator.curators.thematic_reviewer import fibrosis_policy
+    from ThematicAtlases.filterer.fibrosis_review import associations
+    scientific = fibrosis_policy.applies(document.atlas.theme)
+    association_counts = Counter()
     publications = {p.publication_id: p for p in document.publications}
     counts = dict(retained_candidates=len(document.datasets), validated_relevant=0,
                   uncertain=0, failed_review=0, unreviewed=0, not_relevant=0)
@@ -358,6 +362,8 @@ def native_quality_summary(document):
                  or r.judgement.value == 'unsure' or (r.policy and r.policy.review_required)
                  for r in reviews):
             category = 'uncertain'
+        elif scientific:
+            category = 'uncertain'
         else:
             decisions = [[
                 _native_accession_decision(a, r, publications[key], dataset)
@@ -369,6 +375,11 @@ def native_quality_summary(document):
                 category = 'not_relevant'
             else:
                 category = 'uncertain'
+        if scientific:
+            values = list(associations(dataset, publications).values())
+            association_counts.update(values)
+            if values and category not in {"failed_review", "unreviewed"}:
+                category = values[0] if len(set(values)) == 1 else "uncertain"
         counts[category] += 1
         if dataset.harmonization:
             for target in dataset.harmonization.targets:
@@ -382,6 +393,8 @@ def native_quality_summary(document):
         unresolved += sum(d.code == 'harmonization_projection_unresolved' for d in dataset.diagnostics)
     return {
         'dataset_review_counts': counts,
+        **({'association_review_counts': {key: association_counts[key] for key in
+            ('validated_relevant', 'uncertain', 'failed_review', 'unreviewed', 'not_relevant')}} if scientific else {}),
         'dataset_review_basis': 'Successful valid accession-specific qualifies decisions across linked reviews; publication relevance alone is insufficient. Uncertain, absent, conflicting or failed decisions prevent acceptance. This is not independently measured scientific accuracy.',
         'completed_dataset_count_basis': 'Legacy processing phase count; consult operation statuses and coverage for output quality.',
         'harmonization_coverage': {'projected_target_occurrences': targets, 'matched_occurrences': matched,

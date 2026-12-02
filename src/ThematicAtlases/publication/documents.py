@@ -73,6 +73,8 @@ class AtlasDocumentService:
             "completed_dataset_count": document.summary.completed_dataset_count,
             "failed_dataset_count": document.summary.failed_dataset_count,
             **native_quality_summary(document),
+            **({'review_model_usage':document.run.config.options['review_model_usage']}
+               if 'review_model_usage' in document.run.config.options else {}),
             "unsupported_accession_count": int(
                 unsupported_summary.get("accession_count", 0)
             ),

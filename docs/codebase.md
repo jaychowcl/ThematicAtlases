@@ -3288,3 +3288,11 @@ retains context required for shared experiments. GSK owns eligibility and exclud
 context from analysis exports/inference. Unmarked legacy inputs retain analysis
 semantics. These changes use supported metadata extensions and existing target
 provenance; Atlas top-level schema 1.2 remains unchanged.
+
+## Fibrosis study evidence and recovery
+
+The sequential fibrosis continuation runs conversion before text retries. Final review admits a paper after every linked in-scope study has a complete collected package. A unique series-level accession explicitly reported by a configured provider can establish a cross-repository study identity. A shared BioProject relation, sample reference or ambiguous alias leaves the source link pending. Conversion changes invalidate the identity index.
+
+The final filter and native JSON exporter recheck fibrosis citations against the study package before assigning an association status. Native JSON records `publication_review_status` by linked publication. The summary reports dataset and association counts independently. The final summary includes the available per-call usage ledger, finish reasons and validation outcomes. `TA_REVIEW_FAILURE_LIMIT` and `TA_REVIEW_TOKEN_LIMIT` apply across resumes on the trace.
+
+`runtime/preparation_repairs.py` binds a recoverable operation to a specific study attempt. It saves the response, validates ownership, and writes an atomic replacement under the accession lock. Other incomplete operations keep a study partial. Run `pytest tests/test_fibrosis_positive_export.py tests/test_preparation_repair.py tests/test_study_crossrefs.py tests/test_review_call_reasons.py`.

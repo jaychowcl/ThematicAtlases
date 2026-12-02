@@ -206,6 +206,7 @@ class Dataset:
     diagnostics: tuple[Diagnostic, ...] = ()
     accession_repository: str | None = None
     metadata_status: OperationStatusV2 | None = None
+    publication_review_status: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -228,7 +229,8 @@ def _plain(value: Any) -> Any:
     if isinstance(value, Enum):
         return value.value
     if is_dataclass(value):
-        return {item.name: _plain(getattr(value, item.name)) for item in fields(value)}
+        return {item.name: _plain(getattr(value, item.name)) for item in fields(value)
+                if item.name != 'publication_review_status' or value.publication_review_status}
     if isinstance(value, Mapping):
         return {str(key): _plain(item) for key, item in value.items()}
     if isinstance(value, (tuple, list)):
@@ -417,6 +419,11 @@ class AtlasDocument:
             if not isinstance(dataset.status, DatasetStatus):
                 raise ValueError("dataset status must be a DatasetStatus")
             _mapping(dataset.metadata, "metadata")
+            decisions = _mapping(dataset.publication_review_status, 'publication_review_status')
+            if decisions and (set(decisions) != set(dataset.publication_ids) or any(
+                    status not in {'validated_relevant', 'uncertain', 'failed_review', 'unreviewed', 'not_relevant'}
+                    for status in decisions.values())):
+                raise ValueError('Expected a review status for every linked publication')
             _optional_string(dataset.accession_repository, 'accession_repository')
             if dataset.metadata_status is not None:
                 OperationStatusV2.from_dict(_plain(dataset.metadata_status))
@@ -540,6 +547,7 @@ class AtlasDocument:
                     "diagnostics",
                     "accession_repository",
                     "metadata_status",
+                    "publication_review_status",
                 },
                 "Dataset",
             )
@@ -586,6 +594,7 @@ class AtlasDocument:
                     ),
                     diagnostics=tuple(diagnostics),
                     accession_repository=_optional_string(item.get('accession_repository'), 'accession_repository'),
+                    publication_review_status=dict(_mapping(item.get('publication_review_status', {}), 'publication_review_status')),
                     metadata_status=OperationStatusV2.from_dict(item['metadata_status']) if item.get('metadata_status') is not None else None,
                 )
             )

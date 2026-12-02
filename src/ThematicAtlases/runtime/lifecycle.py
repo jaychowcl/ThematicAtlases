@@ -128,6 +128,7 @@ class AtlasRunLifecycle:
                 if artifact_role == "collection_snapshot"
                 else self.final_run_status(result, trace.checkpoint_store)
             )
+            from ThematicAtlases.runtime.review_usage import reported_usage
             document = self._documents.assemble(
                 result,
                 atlas_metadata=self._metadata,
@@ -135,6 +136,7 @@ class AtlasRunLifecycle:
                 created_at=str(manifest.get("created_at") or trace.directory.name),
                 theme=str(manifest.get("theme") or ""),
                 config={
+                    **(reported_usage(trace.checkpoint_store) if artifact_role == "final_atlas" else {}),
                     "queries": list(
                         CheckpointViews(trace.checkpoint_store, manifest).resolved_queries()
                         or manifest.get("query")

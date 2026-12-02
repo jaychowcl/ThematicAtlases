@@ -1,4 +1,6 @@
 from __future__ import annotations
+
+from ThematicAtlases.runtime.review_usage import ReviewLimit
 from ThematicAtlases.runtime.runner import stage_runner
 from ThematicAtlases.runtime.views import CheckpointViews
 from ThematicAtlases.runtime.conversion_records import materialized_records, reference_scope
@@ -395,8 +397,10 @@ class TracePublicationReviewResumer:
             self._write_snapshot_progress, counts=counts, trace=trace, accessions=accessions,
             filterer=filterer, total=len(publication_texts), metadata_summary=metadata_summary,
             main_phase_name=main_phase_name)
+        from agentic_curator.curators.thematic_reviewer import fibrosis_policy
         contexts = self._publication_text_reviewer.publication_review_contexts(
-            accessions=accessions_with_refs, **({"complete_metadata": True} if strict else {})
+            accessions=accessions_with_refs, **({"theme": resolved_theme} if fibrosis_policy.applies(resolved_theme) else {}),
+            **({"complete_metadata": True} if strict else {})
         )
         resolved_reviewer = reviewer
         if publication_texts and resolved_reviewer is None:
@@ -569,6 +573,8 @@ class TracePublicationReviewResumer:
                 )
                 write_progress(reviewed_texts)
                 continue
+            except ReviewLimit:
+                raise
             except Exception as error:
                 counts.review_action_count += 1
                 counts.review_deferred_count += 1

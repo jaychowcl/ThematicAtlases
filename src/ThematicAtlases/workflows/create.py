@@ -249,6 +249,7 @@ class CreateAtlasWorkflow:
             len(publication_texts),
         )
 
+        from ThematicAtlases.runtime.review_usage import reported_usage
         document = context._documents.assemble(
             result,
             atlas_metadata=context.metadata,
@@ -262,6 +263,7 @@ class CreateAtlasWorkflow:
                 "review_filter": review_filter,
                 "review_strategy": review_strategy,
                     "max_review_criteria": max_review_criteria,
+                **(reported_usage(trace.checkpoint_store) if trace else {}),
                 "prune_accessions": prune_accessions,
                 "collect_metadata": collect_metadata,
                 "generate_queries": generate_queries,
