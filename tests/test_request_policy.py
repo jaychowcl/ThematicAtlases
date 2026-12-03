@@ -506,3 +506,19 @@ def test_converter_final_429_protects_discovery_even_when_not_retrying_429(tmp_p
     atlas = RequestPolicy(host_gate=gate,max_inline_wait=2,request_get=lambda **kwargs: pytest.fail('cooldown bypass'))
     with pytest.raises(HostRequestCooldownDeferred):
         atlas.get(url)
+
+
+def test_collection_transport_counts_discovery_and_standalone_repairs(monkeypatch, caplog):
+    import logging
+    monkeypatch.setenv("MSC_COLLECTION_BATCH", "1")
+    caplog.set_level(logging.DEBUG, logger="meta_standards_converter.operations")
+    gate = RecordingGate()
+    target = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi"
+    policy = RequestPolicy(max_retries=0, request_get=lambda **kw: Response(200), host_gate=gate)
+    policy.get(target)
+    repair = RateLimitedRequester("ncbi_eutils", settings=RequestSettings(max_retries=0),
+        get=lambda *args, **kw: Response(429, {"Retry-After":"4"}), host_gate=gate)
+    repair.get(target)
+    events = [r.msc_event for r in caplog.records if hasattr(r, "msc_event")]
+    assert [e["event_type"] for e in events] == ["provider_request_started","provider_request_started","provider_rate_limited"]
+    assert len({e["attributes"]["service_key"] for e in events}) == 1

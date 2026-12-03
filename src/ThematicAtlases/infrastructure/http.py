@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 import inspect
 import logging
+import os
 import random
 import time
 from typing import Any
@@ -269,12 +270,18 @@ class RequestPolicy:
                     max_wait_seconds=self.max_inline_wait, sleep=self._sleep_and_advance, clock=self._wall_clock)
                 self.rate_wait_seconds += float(waited)
                 self.provider_attempts += 1
+                account = os.environ.get("MSC_COLLECTION_BATCH") == "1"
+                if account:
+                    RateLimitedRequester.collection_event("provider_request_started", lane, "ThematicAtlases",
+                                                          host=host, occupied_slots=permit["in_flight"])
                 try:
                     response = request_get(**arguments)
                 except requests.RequestException as error:
                     error._atlas_transport_failure = True
                     error._atlas_service = lane
                     raise
+                if account and response.status_code == 429:
+                    RateLimitedRequester.collection_event("provider_rate_limited", lane, "ThematicAtlases")
                 if response.status_code not in REDIRECT_STATUSES:
                     try:
                         yield response, lane
