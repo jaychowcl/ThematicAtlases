@@ -56,7 +56,16 @@ class MetadataConversionAdapter:
         result = []
         project = isinstance(store, CheckpointStore)
         taxon = conversion_scope.policy_taxon(store, self.required_sample_taxon, initialize=not cached_only)
+        repair_enabled = project and not cached_only and bool(store.get_meta('collection_evidence_policy'))
         def run(ordinal, record, converter):
+            if repair_enabled:
+                from ThematicAtlases.runtime.collection_repairs import step
+                if "_atlas_prefetch_ordinal" in record:
+                    step(store,self,converter)
+                else:
+                    study = self.repository + ':' + str(record.get('datalink_id') or '').strip().upper()
+                    while step(store,self,converter,study=study):
+                        pass
             if "_atlas_prefetch_ordinal" in record:
                 record = dict(record)
                 ordinal = record.pop("_atlas_prefetch_ordinal")
@@ -138,7 +147,9 @@ class MetadataConversionAdapter:
                 from meta_standards_converter.sources.geo import revalidate_geo_source
                 signature_key = "geo_parse_source/" + accession
                 signature = store.get_meta(signature_key) or {}
-                previous = (signature.get("source") if signature.get("input_hash") == self.input_hash
+                prior_hash = signature.get("input_hash")
+                producer_verified = compatible and prior_hash == ((saved or {}).get("payload") or {}).get("input_hash")
+                previous = (signature.get("source") if (prior_hash == self.input_hash or producer_verified)
                             and state != "manual_retry" else None)
                 def remember(source):
                     store.set_meta(signature_key, {"input_hash": self.input_hash, "source": source})
@@ -167,6 +178,11 @@ class MetadataConversionAdapter:
         source, payload, headers = projected_payload(store, saved)
         rows = self._records(record, {**saved, "payload": payload}, headers)
         for index, row in enumerate(rows):
+            if saved and 'collection_evidence' in saved:
+                evidence = saved['collection_evidence']
+                row['collection_evidence'] = evidence
+                if evidence['state'] != 'complete' and row.get('metadata_status') == 'available':
+                    row['metadata_status'] = 'partial'
             row[SOURCE] = replace(source, index=index if headers else None)
         return rows
 

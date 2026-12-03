@@ -294,9 +294,16 @@ class AtlasDocumentAdapter:
     @staticmethod
     def _metadata_status(record: Mapping[str, Any]) -> OperationStatusV2 | None:
         raw_status = record.get('metadata_operation_status')
+        evidence = record.get('collection_evidence')
+        held = isinstance(evidence, Mapping) and evidence.get('state') != 'complete'
         if isinstance(raw_status, Mapping):
-            return OperationStatusV2.from_dict(raw_status)
+            status = OperationStatusV2.from_dict(raw_status)
+            if held and status.completeness is CompletenessStatus.COMPLETE:
+                return replace(status, completeness=CompletenessStatus.PARTIAL, publication=PublicationDisposition.REVIEW_REQUIRED)
+            return status
         state = record.get('metadata_status')
+        if held and state == 'available':
+            state = 'partial'
         if state not in {'available', 'partial', 'unavailable', 'error', 'failed', 'pending', 'unsupported'}:
             return None
         conversion = record.get('metadata_conversion') or {}
@@ -408,6 +415,7 @@ class AtlasDocumentAdapter:
     ) -> tuple[tuple[Publication, ...], dict[str, str]]:
         candidates: dict[str, dict[str, Any]] = {}
         aliases: dict[str, str] = {}
+        required_evidence = {}
         for raw_record in records:
             if not isinstance(raw_record, Mapping):
                 continue
@@ -419,6 +427,9 @@ class AtlasDocumentAdapter:
                     continue
                 publication_id = reference
                 aliases[reference] = publication_id
+                evidence = raw_record.get('collection_evidence')
+                if isinstance(evidence, Mapping):
+                    required_evidence.setdefault(publication_id, []).append(evidence)
                 for identifier_field in ("pmid", "pmcid", "doi", "epmc_id"):
                     if raw.get(identifier_field):
                         aliases[str(raw[identifier_field])] = publication_id
@@ -431,6 +442,14 @@ class AtlasDocumentAdapter:
 
         publications = []
         for publication_id, candidate in candidates.items():
+            review = candidate.get('agentic_curator')
+            if isinstance(review, Mapping) and review.get('review_status') == 'completed':
+                proof = review.get('collection_evidence') or {}
+                for evidence in required_evidence.get(publication_id, ()):
+                    if (evidence.get('state') != 'complete' or not evidence.get('digest') or
+                            proof.get(evidence.get('study')) != evidence):
+                        review = None
+                        break
             abstract = (
                 candidate.get("text")
                 if candidate.get("text_source") == "abstract"
@@ -441,9 +460,7 @@ class AtlasDocumentAdapter:
                     publication_id=publication_id,
                     title=self._optional_text(candidate.get("title")),
                     abstract=self._optional_text(abstract),
-                    review=self._publication_review(
-                        candidate.get("agentic_curator")
-                    ),
+                    review=self._publication_review(review),
                 )
             )
         return tuple(publications), aliases

@@ -537,9 +537,17 @@ class CheckpointStore:
             with self._lock, self._connection() as db:
                 db.execute("BEGIN IMMEDIATE")
                 if expected_attempt is not None:
-                    current = db.execute("SELECT json_extract(payload,'$.attempt') FROM checkpoint_items "
-                                         "WHERE stage='metadata_conversion' AND item_key=?", (key,)).fetchone()
-                    if not current or current[0] != expected_attempt:
+                    current = db.execute("SELECT i.payload, p.attempt FROM checkpoint_items i "
+                        "LEFT JOIN checkpoint_legacy_projection p ON p.item_key=i.item_key AND p.version=? "
+                        "WHERE i.stage='metadata_conversion' AND i.item_key=?", (self.LEGACY_PROJECTION_VERSION,key)).fetchone()
+                    actual = None
+                    if current:
+                        if current[1]:
+                            actual = current[1]
+                        else:
+                            value = json.loads(current[0] or '{}')
+                            actual = value.get('attempt') or value.get('attempt_id') or hashlib.sha256((current[0] or 'null').encode()).hexdigest()
+                    if actual != expected_attempt:
                         raise ValueError('The source conversion attempt has been superseded')
                 marker = blocks.write_conversion(db, packages=packages, fields=fields, outcome=outcome,
                                                  last_failure=last_failure, package_headers=package_headers,
@@ -554,13 +562,13 @@ class CheckpointStore:
                         columns[name] = f"checkpoint:{marker['attempt']}/{name}"
                         marker.setdefault("external_columns", []).append(name)
                 self._put_row(db, "metadata_conversion", key, ordinal, status, self._json(marker),
-                              **columns)
+                              collection_inputs=(packages, outcome) if outcome is not blocks.ABSENT and isinstance(packages,(tuple,list)) else None, **columns)
             return marker["attempt"]
         except (sqlite3.Error, ValueError, TypeError, OSError) as exc:
             raise ConversionCheckpointError(f"Failed to checkpoint metadata conversion {key}: {exc}") from exc
 
     @staticmethod
-    def _put_row(connection, stage, key, ordinal, status, payload_json, error, error_type, failure_category):
+    def _put_row(connection, stage, key, ordinal, status, payload_json, error, error_type, failure_category, *, collection_inputs=None):
         previous = connection.execute(
             "SELECT attempt_count,first_failed_at FROM checkpoint_items WHERE stage=? AND item_key=?",
             (stage, key),
@@ -620,6 +628,13 @@ class CheckpointStore:
             ),
         )
 
+        if stage == "metadata_conversion":
+            from . import collection_evidence
+            if collection_evidence.enabled(connection):
+                collection_evidence.schema(connection)
+                identity, result = collection_evidence.compute(connection, key, provided=collection_inputs)
+                collection_evidence.record(connection, key, identity, result)
+
     def get(self, stage: str, key: str, *, summary=False) -> dict | None:
         if summary and stage == "metadata_conversion":
             return self._conversion_summary(key)
@@ -638,12 +653,15 @@ class CheckpointStore:
             db.execute("BEGIN")
             cached = db.execute("SELECT generation,version,summary FROM checkpoint_legacy_projection WHERE item_key=?", (key,)).fetchone()
             if cached and cached["version"] == self.LEGACY_PROJECTION_VERSION and cached["summary"]:
-                return json.loads(cached["summary"])
+                from .collection_evidence import attach
+                return attach(db, json.loads(cached["summary"]))
             generation = cached["generation"] if cached else 0
             row = db.execute("SELECT * FROM checkpoint_items WHERE stage='metadata_conversion' AND item_key=?", (key,)).fetchone()
             if row is None:
                 return None
             item = self._item(row, db, summary=True)
+            from .collection_evidence import attach
+            result = attach(db, dict(item))
         if item.get("legacy_version"):
             with self._connection() as db:
                 # A concurrent import/retry changes the generation, including replacement under the same key.
@@ -653,7 +671,7 @@ class CheckpointStore:
                               projection=CASE WHEN version=excluded.version AND attempt=excluded.attempt THEN projection END
                               WHERE generation=excluded.generation""",
                            (key, generation, item["legacy_version"], self.LEGACY_PROJECTION_VERSION, self._json(item)))
-        return item
+        return result
 
     def legacy_projection(self, key, attempt):
         with self._connection() as db:
@@ -688,6 +706,10 @@ class CheckpointStore:
                         row = db.execute("SELECT * FROM checkpoint_items WHERE stage=? AND item_key=?",
                                          (stage, key)).fetchone()
                         summaries.append(self._item(row, db, summary=True))
+                from . import collection_evidence
+                if collection_evidence.enabled(db):
+                    for item in summaries:
+                        collection_evidence.attach(db, item)
                 return summaries
         with self._lock, self._connection() as connection:
             rows = connection.execute(

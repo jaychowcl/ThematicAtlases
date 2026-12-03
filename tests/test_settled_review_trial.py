@@ -203,7 +203,8 @@ def test_reuse_requires_every_completed_chunk(tmp_path):
     trial = Trial(store)
     proof = inspect_paper(store, "1")
     chunks = [{"sha256": str(i)*64, "sources": 1, "findings": 0} for i in (1, 2)]
-    review = {"raw_review":{"evidence_coverage":{"version":"all-collected-v1",
+    from agentic_curator.curators.thematic_reviewer.full_evidence import VERSION
+    review = {"raw_review":{"evidence_coverage":{"version":VERSION,
               "chunks":chunks, "complete":True, "source_count":2}}}
     receipts = trial.chunks(proof, "input")
     receipts.put(chunks[0]["sha256"], [])

@@ -26,10 +26,17 @@ def reconcile(records, publications):
             by_paper[AtlasFilterer.publication_text_ref(pub)].add(key)
     catalogs = {}
     incomplete = set()
+    held = {ref for ref, keys in by_paper.items() if any(
+        'collection_evidence' in studies[key] and studies[key]['collection_evidence'].get('state') != 'complete'
+        for key in keys)}
     result = dict(publications)
     for ref, paper in publications.items():
         prior = paper.get("agentic_curator")
         if not isinstance(prior, dict) or prior.get("review_status") != "completed":
+            continue
+        if ref in held:
+            result[ref] = {key:value for key,value in paper.items() if key != 'agentic_curator'}
+            result[ref]['review_deferred_reason'] = 'incomplete linked study collection'
             continue
         review = deepcopy(prior)
         assessments = review.get("accession_assessments") or []

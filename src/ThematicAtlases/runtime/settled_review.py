@@ -115,6 +115,9 @@ def current_decisions(store, texts, contexts, *, include_sections=False):
                 except StaleEvidence:
                     continue
                 paper = {**paper, "text":text, "review_text_sections":locations}
+            if 'collection_evidence' in proof.inputs:
+                paper = {**paper, 'agentic_curator': {**paper['agentic_curator'],
+                        'collection_evidence':proof.inputs['collection_evidence']}}
             current[ref] = paper
     return current
 
@@ -289,10 +292,17 @@ def inspect_paper(store, ref, context_studies=()):
     attempts = review_metadata.complete_attempts(store, active)
     if active != attempts.keys():
         return block("incomplete or unresolved study: " + ", ".join(sorted(active-attempts.keys())))
+    collection = {}
+    strict = store.get_meta('collection_evidence_policy')
     for study in active:
         item = store.get("metadata_conversion", study, summary=True)
         if not item or (item.get("storage_attempt") or item.get("legacy_version")) != attempts[study]:
             return block("study attempt changed: " + study)
+        if strict:
+            evidence = item.get('collection_evidence') or {}
+            if evidence.get('state') != 'complete' or evidence.get('attempt') != attempts[study]:
+                return block("incomplete collection: " + study)
+            collection[study] = evidence
         with store._connection() as db:
             if item.get("storage_attempt"):
                 from .conversion_blocks import read_json
@@ -317,8 +327,11 @@ def inspect_paper(store, ref, context_studies=()):
     by_key = {route[0]: pub for route,pub in zip(routes,pubs)}
     section_order = [key, *(route for route in by_key if route != key)]
     sections = [[route, name, text_hash(value)] for route in section_order for name,value in source_sections(by_key[route])]
-    paper.inputs = {"version": 1, "coverage":"all-collected-v1", "text_routes":witnesses,
+    from agentic_curator.curators.thematic_reviewer.full_evidence import VERSION
+    paper.inputs = {"version": 1, "coverage":VERSION, "text_routes":witnesses,
                     "publication_sections":sections,
                     "original_links":sorted(raw), "resolved":{k:sorted(v) for k,v in sorted(resolved.items())},
                     "excluded":sorted(excluded), "attempts":attempts, "selected_text":key}
+    if strict:
+        paper.inputs["collection_evidence"] = collection
     return paper

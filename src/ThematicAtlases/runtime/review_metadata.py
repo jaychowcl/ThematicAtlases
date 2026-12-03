@@ -78,7 +78,9 @@ def complete_attempts(store, keys):
             continue
         item = store.get("metadata_conversion", key, summary=True)
         if (item and item["status"] == "available" and item.get("package_count")
-                and item["payload"]["outcome"].get("completeness") == "complete"):
+                and item["payload"]["outcome"].get("completeness") == "complete"
+                and (not store.get_meta("collection_evidence_policy") or
+                     (item.get("collection_evidence") or {}).get("state") == "complete")):
             attempts[key] = item.get("storage_attempt") or item["legacy_version"]
     return attempts
 
