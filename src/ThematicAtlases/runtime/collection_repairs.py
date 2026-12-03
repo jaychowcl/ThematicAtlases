@@ -63,7 +63,19 @@ def _local(store, key, gap):
                         return None
                     values[field] = value
                     paths[field] = dict(study=study,attempt=attempt,path=path+'/'+field,sha256=digest)
-            if set(values).issuperset(gap['missing']) and values:
+            column = db.execute("""SELECT json_extract(payload,'$.publication.pmid'),json_extract(payload,'$.publication.doi'),
+                json_extract(payload,'$.publication.title'),json_extract(payload,'$.publication.authorString')
+                FROM checkpoint_items WHERE stage='publication_text' AND item_key=?""",('MED:'+ident,)).fetchone()
+            if column and str(column[0])==ident:
+                paper = dict(zip(('doi','title','author_list'),column[1:]))
+                if paper['doi'] and dois and paper['doi'].strip().casefold() not in dois:
+                    return None
+                for field in gap['missing']:
+                    if field not in values and present(paper.get(field)):
+                        values[field] = paper[field]
+                        source_field = 'authorString' if field=='author_list' else field
+                        paths[field] = dict(key='MED:'+ident,path='/publication/'+source_field,sha256=_digest(paper[field]))
+            if values:
                 return dict(provider='saved_pubmed',identifier=ident,values=values,paths=paths,source_sha256=_digest(paths))
             return None
         if _operation(gap) != 'files':
@@ -182,6 +194,14 @@ def _patch(package, outcome, gap, source):
             'source':{k:source[k] for k in ('provider','identifier','source_sha256','paths') if k in source}}
 
 
+def _admit(size, profile):
+    from ThematicAtlases.integrations.study_scheduling import memory_headroom
+    # Account for the decoded tree, source bytes, schema validation and fresh serialization.
+    budget = min(profile.max_in_memory_matrix_bytes, memory_headroom() * profile.available_memory_fraction)
+    if 8 * size > budget:
+        raise ValueError('Insufficient memory headroom to validate the selected package for repair')
+
+
 def _replace(store, key, old, gap, source, adapter):
     from meta_standards_converter.miniml import MINiMLCodec
     saved=store.get('metadata_conversion',key,summary=True)
@@ -202,8 +222,7 @@ def _replace(store, key, old, gap, source, adapter):
                 raise ValueError('Study attempt changed before commit')
             name='package/'+str(index)
             size=db.execute('SELECT size FROM checkpoint_streams WHERE attempt=? AND stream=?',(old,name)).fetchone()[0]
-            if size>adapter.profile.max_in_memory_matrix_bytes:
-                raise ValueError('Package exceeds the configured in-memory repair ceiling')
+            _admit(size,adapter.profile)
             package=blocks.read_json(db,old,name)
             layout=blocks.read_json(db,old,'layout')
             body=layout['body']
@@ -225,8 +244,7 @@ def _replace(store, key, old, gap, source, adapter):
             store._put_row(db,'metadata_conversion',key,row['ordinal'],row['status'],store._json(marker),**columns)
             return
         size=db.execute("SELECT length(CAST(payload AS BLOB)) FROM checkpoint_items WHERE stage='metadata_conversion' AND item_key=?",(key,)).fetchone()[0]
-        if size>adapter.profile.max_in_memory_matrix_bytes:
-            raise ValueError('Inline attempt exceeds the configured in-memory repair ceiling')
+        _admit(size,adapter.profile)
     durable=store.get('metadata_conversion',key)
     payload=durable['payload']
     packages=payload.pop('packages')
