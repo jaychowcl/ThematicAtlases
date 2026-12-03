@@ -1,5 +1,7 @@
 """Serial, owner-checked repair of missing collection evidence on the normal study worker."""
+from copy import deepcopy
 import hashlib
+import os
 import json
 import time
 from uuid import uuid4
@@ -213,19 +215,51 @@ def _archived_failure(db, attempt):
     return False
 
 
+class RepairMemoryDeferred(ValueError):
+    """The current headroom cannot safely hold this package."""
+
+
 def _admit(size, profile):
     from ThematicAtlases.integrations.study_scheduling import memory_headroom
     # Account for the decoded tree, source bytes, schema validation and fresh serialization.
     budget = min(profile.max_in_memory_matrix_bytes, memory_headroom() * profile.available_memory_fraction)
     if 8 * size > budget:
-        raise ValueError('Insufficient memory headroom to validate the selected package for repair')
+        raise RepairMemoryDeferred('Insufficient memory headroom to validate the selected package for repair')
 
 
-def _replace(store, key, old, gap, source, adapter):
+def _patch_group(package, outcome, entries):
+    """Isolate a rejected operation while applying the rest to one decoded package."""
+    witnesses, rejected = [], []
+    for gap, source in entries:
+        op = _operation(gap)
+        owner = _sample(package,gap['sample'],gap['identifier']) if op != 'article' else None
+        part = dict(series=dict(package['series']), sample=[deepcopy(owner)] if owner else [])
+        part['series']['pubmed_publication'] = deepcopy(package['series'].get('pubmed_publication',[]))
+        receipts = [row for row in outcome.get('preparation',[]) if row.get('operation')==gap['operation']
+                    and row.get('dataset')==gap['dataset'] and str(row.get('identifier'))==gap['identifier']
+                    and (op=='article' or row.get('entity_id')==gap['sample'])]
+        local = dict(outcome,preparation=deepcopy(receipts))
+        try:
+            witness = _patch(part, local, gap, source)
+        except ValueError as exc:
+            rejected.append((str(exc)[:500], _canonical(gap)))
+            continue
+        if op=='article':
+            package['series']['pubmed_publication'] = part['series']['pubmed_publication']
+        else:
+            owner.update(part['sample'][0])
+        for original, updated in zip(receipts,local['preparation']):
+            original.update(updated)
+        witnesses.append(witness)
+    return witnesses, rejected
+
+
+def _replace(store, key, old, entries, adapter):
     from meta_standards_converter.miniml import MINiMLCodec
     saved=store.get('metadata_conversion',key,summary=True)
     if not saved or (saved.get('storage_attempt') or saved.get('legacy_version'))!=old:
         raise ValueError('Study attempt changed')
+    gap = entries[0][0]
     new=uuid4().hex
     fields=dict(attempt_id=new,input_hash=adapter.input_hash,settings=adapter.settings,retry_trigger='collection_evidence')
     with store._connection() as db:
@@ -245,13 +279,15 @@ def _replace(store, key, old, gap, source, adapter):
             package=blocks.read_json(db,old,name)
             layout=blocks.read_json(db,old,'layout')
             body=layout['body']
-            witness=_patch(package,body['outcome'],gap,source)
+            witnesses, rejected = _patch_group(package,body['outcome'],entries)
+            if not witnesses:
+                return old, rejected
             MINiMLCodec().decode(package,strict=True)
             if body['outcome'].get('completeness') == 'partial':
                 _settle_partial(body['outcome'],gap['dataset'],blocked=body.get('last_failure') or
                                 marker.get('has_provider_retry') or _archived_failure(db,old))
             body.update(fields)
-            body.setdefault('collection_repairs',[]).append(dict(prior_attempt=old,**witness))
+            body.setdefault('collection_repairs',[]).extend(dict(prior_attempt=old,**w) for w in witnesses)
             for stream, in db.execute('SELECT stream FROM checkpoint_streams WHERE attempt=?',(old,)).fetchall():
                 if stream==name:
                     blocks.write_json(db,new,name,package)
@@ -264,25 +300,28 @@ def _replace(store, key, old, gap, source, adapter):
             for k in marker.get('external_columns',()):
                 columns[k]=f'checkpoint:{new}/{k}'
             store._put_row(db,'metadata_conversion',key,row['ordinal'],row['status'],store._json(marker),**columns)
-            return
+            return new, rejected
         size=db.execute("SELECT length(CAST(payload AS BLOB)) FROM checkpoint_items WHERE stage='metadata_conversion' AND item_key=?",(key,)).fetchone()[0]
         _admit(size,adapter.profile)
     durable=store.get('metadata_conversion',key)
     payload=durable['payload']
     packages=payload.pop('packages')
     outcome=payload.pop('outcome')
-    witness=_patch(packages[index],outcome,gap,source)
+    witnesses, rejected = _patch_group(packages[index],outcome,entries)
+    if not witnesses:
+        return old, rejected
     MINiMLCodec().decode(packages[index],strict=True)
     _settle_partial(outcome,gap['dataset'],blocked=payload.get('last_failure') or saved.get('has_provider_retry'))
     payload.update(fields)
-    payload.setdefault('collection_repairs',[]).append(dict(prior_attempt=old,**witness))
+    payload.setdefault('collection_repairs',[]).extend(dict(prior_attempt=old,**w) for w in witnesses)
     last=payload.pop('last_failure',blocks.ABSENT)
     store.put_conversion(key,durable['ordinal'],durable['status'],packages=packages,outcome=outcome,last_failure=last,
         fields=payload,storage_attempt=new,expected_attempt=old,package_headers=[package_header(p) for p in packages])
+    return new, rejected
 
 
 def step(store, adapter, converter, *, study=None, fetch=None):
-    """Execute at most one due operation. The caller owns no study or provider lock."""
+    """Resolve a bounded set of due operations belonging to one study attempt and package."""
     with store._connection() as db:
         if not collection_evidence.enabled(db):
             return False
@@ -295,19 +334,51 @@ def step(store, adapter, converter, *, study=None, fetch=None):
         return False
     key, old, raw=row
     with store.item_lock('metadata_conversion',key):
+        limit = min(32, max(1, int(os.environ.get('TA_COLLECTION_REPAIR_BATCH','1'))))
         with store._connection() as db:
-            if not db.execute("""SELECT 1 FROM collection_repair_jobs WHERE study=? AND attempt=? AND job=?
-                    AND state='pending' AND due<=?""",(key,old,raw,time.time())).fetchone():
-                return True
-        gap=json.loads(raw)
-        response,state,due,reason=_response(store,key,gap,fetch or (lambda g:_fetch(adapter,converter,g)))
-        if response is not None:
-            try:
-                _replace(store,key,old,gap,response,adapter)
-                return True
-            except ValueError as exc:
-                state,due,reason='unresolved',0,str(exc)[:500]
-        with store._connection() as db:
-            db.execute('UPDATE collection_repair_jobs SET state=?,due=?,reason=? WHERE study=? AND attempt=? AND job=?',
-                       (state,due,reason,key,old,raw))
+            jobs = db.execute("""SELECT job FROM collection_repair_jobs WHERE study=? AND attempt=?
+                AND json_extract(job,'$.dataset')=? AND state='pending' AND due<=? ORDER BY due,rowid LIMIT ?""",
+                (key,old,json.loads(raw)['dataset'],time.time(),limit)).fetchall()
+        if not jobs:
+            return True
+        from .repair_fetch import batched_fetch
+        request = fetch or batched_fetch(store, key, old, [json.loads(j[0]) for j in jobs], adapter, converter)
+        entries = []
+        for (job,) in jobs:
+            gap=json.loads(job)
+            response,state,due,reason = _response(store,key,gap,request)
+            if response is not None:
+                entries.append((gap,response))
+            else:
+                with store._connection() as db:
+                    db.execute('UPDATE collection_repair_jobs SET state=?,due=?,reason=? WHERE study=? AND attempt=? AND job=?',
+                               (state,due,reason,key,old,job))
+        if entries:
+            _commit_responses(store,key,old,entries,adapter)
     return True
+
+
+def _commit_responses(store, key, attempt, entries, adapter):
+    """Split a failed aggregate validation to preserve independent operation outcomes."""
+    try:
+        new, rejected = _replace(store,key,attempt,entries,adapter)
+        state, due = 'unresolved', 0
+    except RepairMemoryDeferred as exc:
+        new, state, due = attempt, 'pending', time.time()+300
+        rejected = [(str(exc),_canonical(gap)) for gap,_ in entries]
+    except ValueError as exc:
+        current=store.get('metadata_conversion',key,summary=True) or {}
+        if (current.get('storage_attempt') or current.get('legacy_version')) != attempt:
+            return attempt
+        if len(entries)>1:
+            split=len(entries)//2
+            updated=_commit_responses(store,key,attempt,entries[:split],adapter)
+            return _commit_responses(store,key,updated,entries[split:],adapter)
+        new, state, due = attempt, 'unresolved', 0
+        rejected = [(str(exc)[:500],_canonical(entries[0][0]))]
+    if rejected:
+        with store._connection() as db:
+            db.executemany("""UPDATE collection_repair_jobs SET state=?,due=?,reason=?
+                WHERE study=? AND attempt=? AND job=?""",
+                ((state,due,reason,key,new,job) for reason,job in rejected))
+    return new

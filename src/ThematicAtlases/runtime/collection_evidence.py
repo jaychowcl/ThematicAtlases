@@ -60,6 +60,11 @@ def attach(db, item):
 def record(db, key, attempt, facts):
     clean = dict(facts)
     sources = clean.pop('_sources', ())
+    # Each canonical job includes its operation, exact owner, run roster and required fields.
+    # Preserve dispositions only for the identical gap in a replacement attempt.
+    prior = {job:(state,due,reason) for job,state,due,reason in db.execute(
+        "SELECT job,state,due,reason FROM collection_repair_jobs WHERE study=? AND (state!='pending' OR due!=0 OR reason IS NOT NULL)",
+        (key,))}
     for table in ('collection_citation_sources','collection_package_sources','collection_repair_jobs'):
         db.execute('DELETE FROM '+table+' WHERE study=?',(key,))
     for index, dataset, citations in sources:
@@ -74,7 +79,9 @@ def record(db, key, attempt, facts):
     for gap in clean['gaps']:
         if gap.get('repairable') and gap['operation'] in ('run_lookup','publication_lookup'):
             job = json.dumps(gap,sort_keys=True,separators=(',',':'))
-            db.execute("INSERT OR IGNORE INTO collection_repair_jobs VALUES(?,?,?,'pending',0,NULL)",(key,job,attempt))
+            state,due,reason = prior.get(job, ('pending',0,None))
+            db.execute("INSERT OR IGNORE INTO collection_repair_jobs VALUES(?,?,?,?,?,?)",
+                       (key,job,attempt,state,due,reason))
     raw = json.dumps(clean, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
     digest = hashlib.sha256(raw.encode()).hexdigest()
     db.execute("INSERT OR REPLACE INTO study_collection_evidence VALUES(?,?,?,?,?,?)",
