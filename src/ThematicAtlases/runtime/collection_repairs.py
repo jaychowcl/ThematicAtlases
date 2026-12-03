@@ -194,6 +194,25 @@ def _patch(package, outcome, gap, source):
             'source':{k:source[k] for k in ('provider','identifier','source_sha256','paths') if k in source}}
 
 
+def _settle_partial(outcome, dataset, *, blocked):
+    if blocked or outcome.get('completeness') != 'partial':
+        return
+    from .preparation_repairs import _reconcile
+    _reconcile(outcome,set(),{dataset})
+
+
+def _archived_failure(db, attempt):
+    # Historical diagnostic references can share the same warning pool. Keeping
+    # ambiguous source failures on hold preserves their evidence for triage.
+    tail = b''
+    for block in blocks.read_blocks(db,attempt,'warnings'):
+        data = tail + block
+        if b'"source_partial"' in data or b'"source_failed"' in data:
+            return True
+        tail = data[-32:]
+    return False
+
+
 def _admit(size, profile):
     from ThematicAtlases.integrations.study_scheduling import memory_headroom
     # Account for the decoded tree, source bytes, schema validation and fresh serialization.
@@ -228,6 +247,9 @@ def _replace(store, key, old, gap, source, adapter):
             body=layout['body']
             witness=_patch(package,body['outcome'],gap,source)
             MINiMLCodec().decode(package,strict=True)
+            if body['outcome'].get('completeness') == 'partial':
+                _settle_partial(body['outcome'],gap['dataset'],blocked=body.get('last_failure') or
+                                marker.get('has_provider_retry') or _archived_failure(db,old))
             body.update(fields)
             body.setdefault('collection_repairs',[]).append(dict(prior_attempt=old,**witness))
             for stream, in db.execute('SELECT stream FROM checkpoint_streams WHERE attempt=?',(old,)).fetchall():
@@ -237,7 +259,7 @@ def _replace(store, key, old, gap, source, adapter):
                     blocks.write_json(db,new,'layout',layout)
                 else:
                     _copy_stream(db,old,new,stream)
-            marker.update(attempt=new,input_hash=adapter.input_hash)
+            marker.update(attempt=new,input_hash=adapter.input_hash,completeness=body['outcome']['completeness'])
             columns={k:row[k] for k in ('error','error_type','failure_category')}
             for k in marker.get('external_columns',()):
                 columns[k]=f'checkpoint:{new}/{k}'
@@ -251,6 +273,7 @@ def _replace(store, key, old, gap, source, adapter):
     outcome=payload.pop('outcome')
     witness=_patch(packages[index],outcome,gap,source)
     MINiMLCodec().decode(packages[index],strict=True)
+    _settle_partial(outcome,gap['dataset'],blocked=payload.get('last_failure') or saved.get('has_provider_retry'))
     payload.update(fields)
     payload.setdefault('collection_repairs',[]).append(dict(prior_attempt=old,**witness))
     last=payload.pop('last_failure',blocks.ABSENT)
