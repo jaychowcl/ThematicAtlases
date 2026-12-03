@@ -54,27 +54,31 @@ class RecordingGate:
 
 
 def _take_thematic_atlas_ncbi_slot(directory, barrier, output):
+    def transport(**kwargs):
+        output.put(time.monotonic())
+        return Response(200)
     policy = RequestPolicy(
         max_retries=0,
-        request_get=lambda **_kwargs: Response(200),
+        request_get=transport,
         host_gate=HostRequestGate(directory=directory),
         host_start_intervals={"eutils.ncbi.nlm.nih.gov": 0.05},
     )
     barrier.wait(timeout=5)
     policy.get("https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi")
-    output.put(time.time())
 
 
 def _take_msc_ncbi_slot(directory, barrier, output):
+    def transport(*args, **kwargs):
+        output.put(time.monotonic())
+        return Response(200)
     requester = RateLimitedRequester(
         service="ncbi_eutils",
         settings=RequestSettings(request_delay=0.05, max_retries=0),
-        get=lambda *_args, **_kwargs: Response(200),
+        get=transport,
         host_gate=HostRequestGate(directory=directory),
     )
     barrier.wait(timeout=5)
     requester.get("https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi")
-    output.put(time.time())
 
 
 def test_request_policy_retries_declared_status_with_retry_after():
