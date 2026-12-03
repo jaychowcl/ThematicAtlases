@@ -57,7 +57,7 @@ class MetadataConversionAdapter:
         project = isinstance(store, CheckpointStore)
         taxon = conversion_scope.policy_taxon(store, self.required_sample_taxon, initialize=not cached_only)
         repair_enabled = project and not cached_only and bool(store.get_meta('collection_evidence_policy'))
-        def run(ordinal, record, converter):
+        def run(ordinal, record, converter, prepared=None):
             if repair_enabled:
                 from ThematicAtlases.runtime.collection_repairs import step
                 if "_atlas_prefetch_ordinal" in record:
@@ -69,14 +69,19 @@ class MetadataConversionAdapter:
             if "_atlas_prefetch_ordinal" in record:
                 record = dict(record)
                 ordinal = record.pop("_atlas_prefetch_ordinal")
-            return self._collect_study(ordinal, record, converter, store, cached_only, project, taxon)
+            return self._collect_study(ordinal, record, converter, store, cached_only, project, taxon, prepared)
 
         if (runner_mode() != "sequential" and os.getenv("TA_METADATA_WORKERS") == "2" and os.getenv("SCIENTIFIC_PROVIDER_SHARED_LIMITS") == "atlas"
                 and self.worker_factory and project and not cached_only):
-            from .study_scheduling import family_samples, ordered_studies
+            from .study_scheduling import family_samples, ordered_studies, screened_studies
             workers = threading.local()
             instances = []
-            def execute(ordinal, record):
+            def execute(ordinal, record, prepared=None):
+                if prepared is not None:
+                    try:
+                        return run(ordinal, record, prepared[1], prepared)
+                    finally:
+                        self._worker_metrics.append(request_metrics(prepared[1]))
                 if threading.current_thread() is owner:
                     return run(ordinal, record, self.converter)
                 if not hasattr(workers, "converter"):
@@ -86,9 +91,26 @@ class MetadataConversionAdapter:
             def size(record):
                 key = f"{self.repository}:{str(record.get('datalink_id') or '').strip().upper()}"
                 return family_samples(conversion_scope.decision_for(store, key, taxon))
+            def prepare(ordinal, record):
+                accession = str(record.get('datalink_id') or '').strip().upper()
+                key = f'{self.repository}:{accession}'
+                with store.item_lock(STAGE,key):
+                    saved = store.get(STAGE,key,summary=True)
+                    known = conversion_scope.decision_for(store,key,taxon)
+                    if saved or conversion_scope.is_exclusion(known,taxon) or store.get_meta('geo_parse_source/'+accession):
+                        return None, None
+                    engine = self.worker_factory()
+                    from meta_standards_converter.sources.geo import revalidate_geo_source
+                    def remember(source):
+                        store.set_meta('geo_parse_source/'+accession,dict(input_hash=self.input_hash,source=source))
+                    with revalidate_geo_source(accession,None,remember):
+                        decision, engine = engine.screen_sample_taxon(accession,taxon,resource_profile=self.profile)
+                    conversion_scope.save_screen(store,key,record.get('_atlas_prefetch_ordinal',ordinal),decision,record)
+                    return (decision,engine), family_samples(decision)
             owner = threading.current_thread()
             try:
-                for projected in ordered_studies(records, execute, size):
+                schedule = screened_studies(records, prepare, execute) if taxon else ordered_studies(records, execute, size)
+                for projected in schedule:
                     result.extend(projected)
             finally:
                 self._worker_metrics.extend(request_metrics(worker) for worker in instances)
@@ -97,7 +119,7 @@ class MetadataConversionAdapter:
                 result.extend(run(ordinal, record, self.converter))
         return result if not project or references_enabled(store) else materialized_records(result)
 
-    def _collect_study(self, ordinal, record, converter, store, cached_only, project, taxon):
+    def _collect_study(self, ordinal, record, converter, store, cached_only, project, taxon, prepared=None):
         result = []
         accession = str(record.get("datalink_id") or "").strip().upper()
         key = f"{self.repository}:{accession}"
@@ -157,7 +179,13 @@ class MetadataConversionAdapter:
             trigger = {"provider_recovery": "provider_recovery", "manual_retry": "manual"}.get(state, "collection")
             previous = saved if compatible and has_packages(saved) else None
             if taxon:
-                decision, converter = converter.screen_sample_taxon(accession, taxon, resource_profile=self.profile)
+                if (prepared is not None and saved is None and
+                        decision.get('source_sha256')==prepared[0].get('source_sha256')):
+                    decision, converter = prepared
+                else:
+                    if prepared is not None:
+                        converter = self.worker_factory()
+                    decision, converter = converter.screen_sample_taxon(accession, taxon, resource_profile=self.profile)
                 conversion_scope.save_screen(store, key, ordinal, decision, record)
                 if conversion_scope.is_exclusion(decision, taxon):
                     if overlap is not None:

@@ -497,4 +497,4 @@ Use `--query <keyword>` when the id is unknown.
   purpose: Canonical/legacy target IDs, conflict diagnostics, retained resolution joins and analysis/context/total sample counts.
   keywords: id, target_id, target groups, occurrences_without_target_id, msc_sample_selection, source fidelity, scientific acceptance
 
-- [Fibrosis study evidence and recovery](codebase.md#fibrosis-study-evidence-and-recovery) covers per-study collection completeness, repair receipts and review holds.
+- [Fibrosis study evidence and recovery](codebase.md#fibrosis-study-evidence-and-recovery) covers study admission, batched repairs, collection completeness and review holds.

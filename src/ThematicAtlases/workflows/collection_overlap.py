@@ -303,6 +303,19 @@ def collect_known_studies(store, factory, repositories, publications=None, finis
     recover = scope.selected if scope else {}
     seen = set()
     logger.info("Known-study conversion pass candidates=%d", len(set(keys) - {None} - set(existing) - excluded))
+    import os
+    from ThematicAtlases.runtime.runner import runner_mode
+    width = 2 if (runner_mode()!='sequential' and os.environ.get('TA_METADATA_WORKERS')=='2'
+                  and os.environ.get('SCIENTIFIC_PROVIDER_SHARED_LIMITS')=='atlas') else 1
+    prefetch = width==1 and os.environ.get('TA_GEO_PREFETCH')=='1'
+    pending, previous_repo = [], None
+    def flush():
+        if prefetch and len(pending)==2 and previous_repo=='geo':
+            from ThematicAtlases.integrations.study_scheduling import prefetch_geo
+            prefetch_geo(pending,store,collector,finished)
+        else:
+            collector.collect_accession_metadata(jsons=list(pending),metadata_repositories=[previous_repo],checkpoint_store=store)
+        pending.clear()
     for key, (ordinal, row) in zip(keys, ordered):
         if finished():
             break
@@ -311,10 +324,14 @@ def collect_known_studies(store, factory, repositories, publications=None, finis
             continue
         seen.add(key)
         repo = collector.metadata_repository(row, repositories)
-        collector.collect_accession_metadata(
-            jsons=[{**row, "_atlas_prefetch_ordinal": ordinal}],
-            metadata_repositories=[repo], checkpoint_store=store,
-        )
+        if pending and previous_repo != repo:
+            flush()
+        previous_repo = repo
+        pending.append({**row, "_atlas_prefetch_ordinal": ordinal})
+        if len(pending) >= (2 if prefetch else width):
+            flush()
+    if pending and not finished():
+        flush()
 
 
 class CollectionOverlap:

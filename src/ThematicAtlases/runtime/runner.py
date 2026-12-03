@@ -47,9 +47,13 @@ def trace_runner(directory, owner):
             operating = changes[-1].get("operating_settings", {})
             if operating.get("TA_REVIEW_PAPER_LIMIT"):
                 sealed_trial = True
-                required = {"SCIENTIFIC_PROVIDER_SHARED_LIMITS":"atlas", "TA_METADATA_WORKERS":"1"}
-                if any(operating.get(k) != v or os.getenv(k) != v for k,v in required.items()):
-                    raise RunnerBusy("Use the sealed continuation environment for shared API limits and one converter")
+                workers = operating.get("TA_METADATA_WORKERS")
+                permitted = {"1","2"} if operating.get("MSC_COLLECTION_BATCH")=="1" and operating.get("TA_RUNNER_MODE")=="overlap" else {"1"}
+                required = {"SCIENTIFIC_PROVIDER_SHARED_LIMITS":"atlas","TA_METADATA_WORKERS":workers}
+                required.update({k:operating[k] for k in ("MSC_COLLECTION_BATCH","MSC_COLLECTION_IO_WORKERS",
+                    "TA_COLLECTION_REPAIR_BATCH","TA_GEO_PREFETCH","MSC_GEO_ARCHIVE_CACHE","MSC_COLLECTION_CACHE") if k in operating})
+                if workers not in permitted or any(operating.get(k)!=v or os.getenv(k)!=v for k,v in required.items()):
+                    raise RunnerBusy("Use the sealed continuation environment for shared API limits and converter scheduling")
             sealed = operating.get("TA_RUNNER_MODE")
             if sealed is not None:
                 if sealed not in {"sequential", "overlap"} or mode not in {None, sealed}:
